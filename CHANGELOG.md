@@ -10,6 +10,14 @@ Test counts: ~5100 collected on a minimal env.
 
 ### Added
 
+- **Coverage for lineage token naive timestamps, non-Ed25519 key errors, and
+  parse validation guards (#2135).**
+  `tests/test_lineage.py` now parses a naive ISO-8601 instant as UTC, refuses an
+  RSA issuer key in `_issuer_public_key` and `_sign` with the Ed25519 diagnostic,
+  asserts `_signature_is_valid` fails closed on an RSA public key (with the
+  verifying case pinned alongside), and drives `parse_token`'s string, integer,
+  and optional-field type guards including the boolean checkpoint version.
+  Tests only, no runtime change.
 - **Unit coverage for models bounded-collection validators, risk-detail clamp, and caused_by known-id checks (#1980).**
   `tests/test_models.py` covers bounded-list validators (`ConsumedInputs`, `DecisionPayload`,
   `ActionRecordPayload`), `validate_caused_by` known-id checks, `_risk_detail` folding and
