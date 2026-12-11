@@ -7,6 +7,14 @@ from continuum.replayguard import protected_call
 from continuum.storage import SQLiteStorage
 
 
+def test_cleanup_returns_no_deletions_when_run_has_no_checkpoints() -> None:
+    storage = SQLiteStorage(":memory:")
+    storage.create_run(Run(run_id="run_1", goal="g"))
+    ledger = RecoveryLedger(MemoryLedgerBackend())
+
+    assert cleanup_ephemeral_artifacts(storage, ledger, "run_1") == []
+
+
 def test_referenced_anchors_survive_cleanup() -> None:
     storage = SQLiteStorage(":memory:")
     storage.create_run(Run(run_id="run_1", goal="g"))
@@ -52,6 +60,36 @@ def test_unreferenced_non_anchor_is_removed() -> None:
     deleted = cleanup_ephemeral_artifacts(storage, ledger, "run_1")
 
     assert deleted == [only.checkpoint_id]
+    assert list(storage.list_checkpoints("run_1")) == []
+
+
+def test_unreferenced_recovery_anchor_is_kept_by_default() -> None:
+    storage = SQLiteStorage(":memory:")
+    storage.create_run(Run(run_id="run_1", goal="g"))
+    storage.append_event("run_1", EventType.RUN_STARTED, {"goal": "g", "total": 1})
+    anchor = CheckpointManager(storage).checkpoint(
+        "run_1", trigger=CheckpointTrigger.RECOVERY, reason="recovery anchor"
+    )
+    ledger = RecoveryLedger(MemoryLedgerBackend())
+
+    deleted = cleanup_ephemeral_artifacts(storage, ledger, "run_1")
+
+    assert deleted == []
+    assert [cp.checkpoint_id for cp in storage.list_checkpoints("run_1")] == [anchor.checkpoint_id]
+
+
+def test_keep_anchors_false_deletes_unreferenced_recovery_anchor() -> None:
+    storage = SQLiteStorage(":memory:")
+    storage.create_run(Run(run_id="run_1", goal="g"))
+    storage.append_event("run_1", EventType.RUN_STARTED, {"goal": "g", "total": 1})
+    anchor = CheckpointManager(storage).checkpoint(
+        "run_1", trigger=CheckpointTrigger.RECOVERY, reason="recovery anchor"
+    )
+    ledger = RecoveryLedger(MemoryLedgerBackend())
+
+    deleted = cleanup_ephemeral_artifacts(storage, ledger, "run_1", keep_anchors=False)
+
+    assert deleted == [anchor.checkpoint_id]
     assert list(storage.list_checkpoints("run_1")) == []
 
 
