@@ -386,3 +386,105 @@ def test_append_projectable_zero_attempts_hits_the_unreachable_arm(
     with pytest.raises(AssertionError, match="unreachable"):
         _append_projectable(mcp_ctx, "run-1", EventType.TASK_UPDATED, _PROGRESS_PAYLOAD, attempts=0)
     assert len(list(mcp_ctx.storage.read_all_events("run-1"))) == 1
+
+
+# --------------------------------------------------------------------------- #
+# ``continuum_rewind`` refusal and success arms (issue #2435)
+# --------------------------------------------------------------------------- #
+
+
+async def _checkpoint_version(server: Any) -> str:
+    """Seed ``run_1`` and return the version of a fresh checkpoint."""
+    await _seed_run(server)
+    payload = await _call(server, "continuum_checkpoint", run_id="run_1", reason="cp1")
+    return str(payload["version"])
+
+
+@pytest.mark.asyncio
+async def test_rewind_refuses_when_edit_preconditions_are_unaccounted(
+    server_ctx: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``EditPreconditionError`` becomes a structured refusal, not a crash (#2435)."""
+    from continuum.recovery.gate import EditPreconditionError
+
+    def _refuse(*args: Any, **kwargs: Any) -> Any:
+        raise EditPreconditionError(
+            "unaccounted preconditions in the span",
+            edit_type="rewind",
+            derivation=None,
+            unaccounted=[],
+            rationale={"why": "test"},
+        )
+
+    monkeypatch.setattr("continuum.checkpoint.rewind.rewind_to_checkpoint", _refuse)
+    server, _ = server_ctx
+    version = await _checkpoint_version(server)
+    payload = await _call(server, "continuum_rewind", run_id="run_1", to_checkpoint=version)
+
+    assert payload == {
+        "run_id": "run_1",
+        "edit_type": "rewind",
+        "refused": True,
+        "rationale": {"why": "test"},
+        "error": "unaccounted preconditions in the span",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"conflicts": ("work.txt",)}, {"conflicts": ["work.txt"], "unrecoverable": []}),
+        ({"unrecoverable": ("gone.bin",)}, {"conflicts": [], "unrecoverable": ["gone.bin"]}),
+    ],
+)
+async def test_rewind_reports_a_refusal_for_conflicts_or_unrecoverable_files(
+    server_ctx: tuple[Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    override: dict[str, tuple[str, ...]],
+    expected: dict[str, list[str]],
+) -> None:
+    """A rewind that left conflicts or unrecoverable files is reported as refused (#2435)."""
+    import dataclasses
+
+    from continuum.checkpoint import rewind as rewind_module
+
+    real_rewind = rewind_module.rewind_to_checkpoint
+
+    def _with_problems(*args: Any, **kwargs: Any) -> Any:
+        return dataclasses.replace(real_rewind(*args, **kwargs), **override)
+
+    monkeypatch.setattr("continuum.checkpoint.rewind.rewind_to_checkpoint", _with_problems)
+    server, _ = server_ctx
+    version = await _checkpoint_version(server)
+    payload = await _call(server, "continuum_rewind", run_id="run_1", to_checkpoint=version)
+
+    assert payload["refused"] is True
+    assert payload["run_id"] == "run_1"
+    assert payload["target_version"] == int(version)
+    assert payload["conflicts"] == expected["conflicts"]
+    assert payload["unrecoverable"] == expected["unrecoverable"]
+    assert "dry_run" not in payload
+    assert "lineage_event" not in payload
+
+
+@pytest.mark.asyncio
+async def test_rewind_success_returns_the_lineage_and_carry_forward(
+    server_ctx: tuple[Any, Any],
+) -> None:
+    """A clean rewind reports the target, the resume mode and the lineage event (#2435)."""
+    server, _ = server_ctx
+    version = await _checkpoint_version(server)
+    payload = await _call(server, "continuum_rewind", run_id="run_1", to_checkpoint=version)
+
+    assert "refused" not in payload
+    assert payload["run_id"] == "run_1"
+    assert payload["target_version"] == int(version)
+    assert payload["reverted_files"] == []
+    assert payload["deleted_files"] == []
+    assert isinstance(payload["resume_safe"], bool)
+    assert payload["resume_mode"]
+    assert payload["carry_forward"] == []
+    assert payload["lineage_event"]
+    assert "preconditions" in payload
+    assert "preserved_summary" in payload
