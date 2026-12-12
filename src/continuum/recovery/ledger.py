@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -390,13 +391,43 @@ def _sanitize_run_id(run_id: str) -> str:
 
 
 class FileLedgerBackend(LedgerBackend):
-    """One JSONL file per run. Each line is one entry record."""
+    """One JSONL file per run, including when IDs share a sanitized name.
+
+    Existing single-run files stay in place. New IDs that need disambiguation
+    use a ledger2- file keyed by the full ID. Older versions cannot read these
+    files, so upgrade all writers sharing the directory together. A mixed legacy
+    file raises LedgerError and is left untouched for manual reconciliation.
+    """
 
     def __init__(self, directory: str) -> None:
         self._directory = directory
 
     def _path(self, run_id: str) -> str:
-        return os.path.join(self._directory, f"ledger-{_sanitize_run_id(run_id)}.jsonl")
+        # A distinct prefix keeps the digest out of the caller's ID namespace.
+        dedicated = os.path.join(self._directory, f"ledger2-{stable_hash(run_id)}.jsonl")
+        if os.path.exists(dedicated):
+            return dedicated
+
+        safe = _sanitize_run_id(run_id)
+        legacy = os.path.join(self._directory, f"ledger-{safe}.jsonl")
+        # An archived ledger's filename can be reused by a different run
+        # while this backend is still alive. Check the current file.
+        if os.path.exists(legacy):
+            with open(legacy, encoding="utf-8") as handle:
+                owners = {json.loads(line)["run_id"] for line in handle if line.strip()}
+            if len(owners) > 1:
+                raise LedgerError(f"Recovery ledger {legacy} contains multiple run IDs")
+            if not owners:
+                # Compaction can temporarily truncate another run's file.
+                # Never claim an existing path without proof of ownership.
+                return dedicated
+            return legacy if run_id in owners else dedicated
+
+        # Only one spelling may claim a new readable file, including on
+        # case-insensitive filesystems and when two runs start concurrently.
+        if safe == run_id and re.fullmatch(r"[a-z0-9_.-]+", run_id):
+            return legacy
+        return dedicated
 
     def _ensure_directory(self) -> None:
         os.makedirs(self._directory, exist_ok=True)
@@ -416,7 +447,10 @@ class FileLedgerBackend(LedgerBackend):
                 line = line.strip()
                 if not line:
                     continue
-                out.append(RecoveryLedgerEntry.from_record(json.loads(line)))
+                entry = RecoveryLedgerEntry.from_record(json.loads(line))
+                if entry.run_id != run_id:
+                    raise LedgerError(f"Recovery ledger {path} contains a different run ID")
+                out.append(entry)
         return out
 
     def save(self, entry: RecoveryLedgerEntry) -> None:

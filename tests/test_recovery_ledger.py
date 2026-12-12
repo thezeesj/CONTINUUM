@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -11,6 +14,7 @@ from continuum.models import RecoveryContract, RecoverySafety
 from continuum.recovery import (
     FileLedgerBackend,
     LedgerEntryKind,
+    LedgerError,
     LedgerLockError,
     MemoryLedgerBackend,
     RecoveryLedger,
@@ -132,6 +136,122 @@ def test_file_backend_round_trips(tmp_path) -> None:  # type: ignore[no-untyped-
     reopened = RecoveryLedger(backend)
     assert len(reopened.entries("run_1")) == 2
     assert reopened.verify("run_1")[0] is True
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("sales:2024", "sales_2024"),
+        ("sales_2024", "sales:2024"),
+        ("sales:2024", "sales/2024"),
+        ("Sales", "sales"),
+        ("con", "_con"),
+    ],
+)
+def test_file_backend_keeps_distinct_runs_separate(tmp_path: Path, first: str, second: str) -> None:
+    ledger = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    ledger.record_attempt(first)
+    assert ledger.entries(second) == []
+    assert ledger.record_attempt(second) == 1
+    assert ledger.record_attempt(first) == 2
+
+    reopened = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    assert reopened.attempts(first) == 2
+    assert reopened.attempts(second) == 1
+    before = reopened.entries(second)
+    assert reopened.compact(first, keep=1) == 1
+    assert reopened.entries(second) == before
+    assert reopened.verify(first) == reopened.verify(second) == (True, 1)
+
+
+def test_file_backend_continues_an_unambiguous_legacy_file(tmp_path: Path) -> None:
+    legacy = tmp_path / "ledger-sales_2024.jsonl"
+    original = RecoveryLedger(MemoryLedgerBackend())
+    original.record_attempt("sales:2024")
+    entry = original.entries("sales:2024")[0]
+    legacy.write_text("\n" + json.dumps(entry.to_record()) + "\n", encoding="utf-8")
+
+    ledger = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    assert ledger.entries("sales_2024") == []
+    assert ledger.record_attempt("sales_2024") == 1
+    assert ledger.entries("sales:2024") == [entry]
+    assert ledger.record_attempt("sales:2024") == 2
+    assert len(legacy.read_text(encoding="utf-8").strip().splitlines()) == 2
+    reopened = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    assert reopened.verify("sales:2024") == (True, 2)
+    assert reopened.verify("sales_2024") == (True, 1)
+
+
+def test_reused_legacy_filename_keeps_the_new_owners_history(tmp_path: Path) -> None:
+    legacy = tmp_path / "ledger-sales_2024.jsonl"
+    original = RecoveryLedger(MemoryLedgerBackend())
+    original.record_attempt("sales:2024")
+    legacy.write_text(
+        json.dumps(original.entries("sales:2024")[0].to_record()) + "\n", encoding="utf-8"
+    )
+    retained = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    assert retained.attempts("sales:2024") == 1
+
+    legacy.rename(tmp_path / "archived.jsonl")
+    fresh = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    assert fresh.record_attempt("sales_2024", max_attempts=1) == 1
+    assert retained.record_attempt("sales_2024") == 2
+
+    reopened = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    assert reopened.attempts("sales_2024") == 2
+    assert reopened.requires_human("sales_2024")
+    assert reopened.verify("sales_2024") == (True, 3)
+
+
+def test_new_run_during_legacy_compaction_keeps_its_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy = tmp_path / "ledger-sales_2024.jsonl"
+    original = RecoveryLedger(MemoryLedgerBackend())
+    original.record_attempt("sales:2024")
+    original.record_attempt("sales:2024")
+    legacy.write_text(
+        "".join(json.dumps(e.to_record()) + "\n" for e in original.entries("sales:2024")),
+        encoding="utf-8",
+    )
+    ledger = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    to_record = RecoveryLedgerEntry.to_record
+
+    def interleave(entry: RecoveryLedgerEntry) -> dict[str, Any]:
+        if entry.run_id == "sales:2024":
+            # The old file can be empty while compact writes its first survivor.
+            other = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+            assert other.record_attempt("sales_2024") == 1
+        return to_record(entry)
+
+    monkeypatch.setattr(RecoveryLedgerEntry, "to_record", interleave)
+    assert ledger.compact("sales:2024", keep=1) == 1
+    reopened = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    for run_id in ("sales:2024", "sales_2024"):
+        assert [e.run_id for e in reopened.entries(run_id)] == [run_id]
+        assert reopened.attempts(run_id) == 1
+        assert reopened.verify(run_id) == (True, 1)
+
+
+def test_file_backend_leaves_a_mixed_legacy_file_untouched(tmp_path: Path) -> None:
+    legacy = tmp_path / "ledger-sales_2024.jsonl"
+    original = RecoveryLedger(MemoryLedgerBackend())
+    runs = ("sales:2024", "sales_2024")
+    for run_id in runs:
+        original.record_attempt(run_id)
+    data = "".join(json.dumps(original.entries(r)[0].to_record()) + "\n" for r in runs)
+    legacy.write_bytes(data.encode())
+
+    ledger = RecoveryLedger(FileLedgerBackend(str(tmp_path)))
+    for run_id in runs:
+        with pytest.raises(LedgerError):
+            ledger.entries(run_id)
+        with pytest.raises(LedgerError):
+            ledger.record_attempt(run_id)
+        with pytest.raises(LedgerError):
+            ledger.compact(run_id, keep=1)
+    assert legacy.read_bytes() == data.encode()
+    assert list(tmp_path.iterdir()) == [legacy]
 
 
 def test_file_backend_sanitizes_windows_reserved_characters(tmp_path) -> None:
