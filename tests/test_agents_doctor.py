@@ -452,6 +452,22 @@ def test_unparseable_config_is_reported_not_fatal(
     assert any("could not be parsed" in d for d in row.details)
 
 
+def test_malformed_mcp_container_does_not_hide_user_registration(
+    env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid JSON document can still have the wrong shape for a host."""
+    root, home = env
+    project = root / ".mcp.json"
+    project.write_text('{"mcpServers": []}', encoding="utf-8")
+    write_mcp(home / ".claude.json", command=live_command(), clients="claude-code")
+    monkeypatch.delenv(POLICY_ENV_VAR_ALIAS, raising=False)
+    monkeypatch.delenv("CONTINUUM_MCP_ALLOW", raising=False)
+
+    row = ide_for(scan(env), "claude-code", "mcp")
+    assert row.wired is True
+    assert any(f"project_settings: {project} is not a claude-code config" in d for d in row.details)
+
+
 def test_toml_config_is_scanned(env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     """Format support is data, not code: toml is read without a new branch.
 
