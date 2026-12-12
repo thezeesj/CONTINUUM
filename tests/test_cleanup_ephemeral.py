@@ -1,8 +1,18 @@
+from unittest.mock import patch
+
+import pytest
+
 from continuum.checkpoint import CheckpointManager
 from continuum.checkpoint.policy import CheckpointTrigger
 from continuum.events import EventType
 from continuum.models import RecoveryContract, RecoverySafety, Run
-from continuum.recovery import MemoryLedgerBackend, RecoveryLedger, cleanup_ephemeral_artifacts
+from continuum.recovery import (
+    MemoryLedgerBackend,
+    RecoveryLedger,
+    cleanup_ephemeral_artifacts,
+    seal_contract,
+    verify_contract,
+)
 from continuum.replayguard import protected_call
 from continuum.storage import SQLiteStorage
 
@@ -12,7 +22,9 @@ def test_cleanup_returns_no_deletions_when_run_has_no_checkpoints() -> None:
     storage.create_run(Run(run_id="run_1", goal="g"))
     ledger = RecoveryLedger(MemoryLedgerBackend())
 
-    assert cleanup_ephemeral_artifacts(storage, ledger, "run_1") == []
+    with patch.object(ledger, "entries") as entries:
+        assert cleanup_ephemeral_artifacts(storage, ledger, "run_1") == []
+        entries.assert_not_called()
 
 
 def test_referenced_anchors_survive_cleanup() -> None:
@@ -78,19 +90,46 @@ def test_unreferenced_recovery_anchor_is_kept_by_default() -> None:
     assert [cp.checkpoint_id for cp in storage.list_checkpoints("run_1")] == [anchor.checkpoint_id]
 
 
-def test_keep_anchors_false_deletes_unreferenced_recovery_anchor() -> None:
+@pytest.mark.parametrize("trigger", [CheckpointTrigger.RECOVERY, CheckpointTrigger.COMPACTION])
+def test_keep_anchors_false_deletes_unreferenced_anchor(trigger: str) -> None:
     storage = SQLiteStorage(":memory:")
     storage.create_run(Run(run_id="run_1", goal="g"))
     storage.append_event("run_1", EventType.RUN_STARTED, {"goal": "g", "total": 1})
-    anchor = CheckpointManager(storage).checkpoint(
-        "run_1", trigger=CheckpointTrigger.RECOVERY, reason="recovery anchor"
-    )
+    anchor = CheckpointManager(storage).checkpoint("run_1", trigger=trigger)
     ledger = RecoveryLedger(MemoryLedgerBackend())
 
     deleted = cleanup_ephemeral_artifacts(storage, ledger, "run_1", keep_anchors=False)
 
     assert deleted == [anchor.checkpoint_id]
     assert list(storage.list_checkpoints("run_1")) == []
+
+
+def test_cleanup_skips_contractless_attempt_and_keeps_referenced_manual_checkpoint() -> None:
+    storage = SQLiteStorage(":memory:")
+    storage.create_run(Run(run_id="run_1", goal="g"))
+    storage.append_event("run_1", EventType.RUN_STARTED, {"goal": "g", "total": 1})
+    mgr = CheckpointManager(storage)
+    referenced = mgr.checkpoint("run_1", trigger=CheckpointTrigger.MANUAL)
+    other = mgr.checkpoint("run_1", trigger=CheckpointTrigger.MANUAL, force_version=True)
+
+    ledger = RecoveryLedger(MemoryLedgerBackend())
+    ledger.record_attempt("run_1")
+    assert ledger.entries("run_1")[0].contract is None
+    contract = RecoveryContract(
+        run_id="run_1",
+        checkpoint_version=referenced.version,
+        recovery_status=RecoverySafety.REQUIRES_REPAIR,
+        reason="referenced",
+    )
+    decision = ledger.append_decision("run_1", seal_contract(contract))
+    assert decision.contract is not None and verify_contract(decision.contract)
+
+    deleted = cleanup_ephemeral_artifacts(storage, ledger, "run_1", keep_anchors=False)
+
+    assert deleted == [other.checkpoint_id]
+    assert [cp.checkpoint_id for cp in storage.list_checkpoints("run_1")] == [
+        referenced.checkpoint_id
+    ]
 
 
 def test_compaction_anchor_survives_cleanup_ephemeral_artifacts() -> None:
