@@ -5,9 +5,12 @@ from datetime import datetime, timedelta
 from continuum.environment import CallableProvider, StaticProvider, capture
 from continuum.events import Event, EventType
 from continuum.models import (
+    Action,
+    ActionStatus,
     Approval,
     ApprovalStatus,
     Component,
+    ConsumedInputs,
     Decision,
     Evidence,
     ExternalDependency,
@@ -16,14 +19,16 @@ from continuum.models import (
     ModelSpecificState,
     ModelState,
     Origin,
+    PendingWork,
     PlanStep,
     Progress,
     Provenance,
     SemanticState,
+    StateCheckpoint,
     StateStatus,
     utcnow,
 )
-from continuum.state.validator import validate_state
+from continuum.state.validator import check_admissibility, validate_state
 
 
 def state(**overrides: object) -> SemanticState:
@@ -1030,3 +1035,52 @@ def test_caused_by_skips_downstream_evidence_that_is_not_valid() -> None:
         for e in outcome.report.statuses
         if e.component is Component.EVIDENCE and e.component_id == "ev-b"
     ]
+
+
+def test_check_admissibility_recognizes_pending_work_and_refuses_unknown_component() -> None:
+    """check_admissibility treats checkpoint pending_work task_ids as known and refuses unknown ones."""
+    cp = StateCheckpoint(
+        run_id="run_4821",
+        version=2,
+        state=state(
+            pending_work=[
+                PendingWork(task_id="task_known", description="existing queued task"),
+            ]
+        ),
+    )
+    ok_action = Action(
+        action_id="act_ok",
+        run_id="run_4821",
+        action_type="tool.ok",
+        status=ActionStatus.COMPLETED,
+        consumed_inputs=ConsumedInputs(component_ids=["task_known"]),
+    )
+    assert check_admissibility(cp, [ok_action]).admissible is True
+
+    bad_action = Action(
+        action_id="act_bad",
+        run_id="run_4821",
+        action_type="tool.bad",
+        status=ActionStatus.COMPLETED,
+        consumed_inputs=ConsumedInputs(component_ids=["task_after"]),
+    )
+    refusal = check_admissibility(cp, [ok_action, bad_action])
+    assert refusal.admissible is False
+    assert refusal.blocking == (bad_action,)
+    assert "component 'task_after' not in checkpoint" in refusal.reason
+
+
+def test_check_admissibility_refuses_future_checkpoint_seq() -> None:
+    """check_admissibility refuses completed actions that consumed a newer checkpoint version."""
+    cp = StateCheckpoint(run_id="run_4821", version=2, state=state())
+    newer_action = Action(
+        action_id="act_seq",
+        run_id="run_4821",
+        action_type="tool.seq",
+        status=ActionStatus.COMPLETED,
+        consumed_inputs=ConsumedInputs(checkpoint_seq=3),
+    )
+    refusal = check_admissibility(cp, [newer_action])
+    assert refusal.admissible is False
+    assert refusal.blocking == (newer_action,)
+    assert "checkpoint_seq 3 after checkpoint version 2" in refusal.reason
