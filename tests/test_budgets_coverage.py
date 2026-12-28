@@ -23,3 +23,11 @@ def test_load_budgets_rejects_non_object_action_types(tmp_path: Path) -> None:
 
     with pytest.raises(BudgetConfigError, match="'action_types' must be an object"):
         load_budgets(cfg)
+
+
+def test_load_budgets_rejects_invalid_utf8_bytes(tmp_path: Path) -> None:
+    cfg = tmp_path / "budgets.json"
+    cfg.write_bytes(b"\xff\xfe")
+
+    with pytest.raises(BudgetConfigError, match=r"budgets\.json"):
+        load_budgets(cfg)

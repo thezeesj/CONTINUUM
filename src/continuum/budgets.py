@@ -156,7 +156,7 @@ def load_budgets(path: Path) -> dict[str, Any]:
     location = path.resolve()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BudgetConfigError(f"{location} is not valid JSON ({exc})") from exc
     if not isinstance(raw, dict):
         raise BudgetConfigError(f"{location}: expected a JSON object")
