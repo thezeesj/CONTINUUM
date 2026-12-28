@@ -126,7 +126,7 @@ def load_reconcilers(path: Path) -> dict[str, dict[str, Any]]:
     location = path.resolve()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ReconcilerConfigError(f"{location} is not valid JSON ({exc})") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("probes", {}), dict):
         raise ReconcilerConfigError(f"{location}: expected {{'probes': {{...}}}}")
@@ -167,6 +167,11 @@ def load_reconcilers(path: Path) -> dict[str, dict[str, Any]]:
                 "timeout": float(timeout),
             }
             continue
+        if not isinstance(kind, str):
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} 'type' must be a string, "
+                f"got {kind!r} ({type(kind).__name__})"
+            )
         allowed = _BUILTIN_KEYS.get(kind)
         if allowed is None:
             raise ReconcilerConfigError(

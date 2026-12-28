@@ -960,3 +960,15 @@ def test_probe_verdict_that_cannot_start_is_an_error(
     verdict, detail = probe_verdict({"command": "anything", "timeout": 5}, action)
     assert verdict == "error"
     assert detail == f"probe for 'send_invoice' failed to run: {shown}"
+
+
+def test_load_reconcilers_rejects_unhashable_type_and_invalid_utf8(tmp_path: Path) -> None:
+    unhashable = tmp_path / "unhashable.json"
+    unhashable.write_text(json.dumps({"probes": {"act": {"type": ["bad"]}}}), encoding="utf-8")
+    with pytest.raises(ReconcilerConfigError, match="must be a string"):
+        load_reconcilers(unhashable)
+
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe")
+    with pytest.raises(ReconcilerConfigError, match="not valid JSON"):
+        load_reconcilers(bad_utf8)
