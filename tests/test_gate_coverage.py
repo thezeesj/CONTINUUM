@@ -289,3 +289,12 @@ def test_decide_core_memory_unknown_and_closed_status_refuse(
     )
     assert decision_closed.allow is False
     assert "is closed" in decision_closed.reason
+
+
+def test_invalid_utf8_gate_config_raises_gate_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "gate.json"
+    path.write_bytes(b"\xff\xfe")
+    with pytest.raises(GateConfigError, match=r"gate\.json"):
+        load_gate_config(path)
+    with pytest.raises(GateConfigError, match=r"gate\.json"):
+        load_second_model_config(path)

@@ -316,7 +316,7 @@ def _read_raw_gate_config(path: Path) -> tuple[dict[str, Any], Path] | None:
     location = path.resolve()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise GateConfigError(f"{location} is not valid JSON ({exc})") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("tools", {}), dict):
         raise GateConfigError(f"{location}: expected {{'tools': {{...}}}}")
@@ -521,7 +521,7 @@ def load_second_model_config(path: Path) -> SecondModelConfig | None:
     location = path.resolve()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise GateConfigError(f"{location} is not valid JSON ({exc})") from exc
     if not isinstance(raw, dict):
         raise GateConfigError(f"{location}: expected {{'tools': {{...}}}}")
