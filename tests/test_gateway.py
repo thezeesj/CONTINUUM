@@ -144,6 +144,11 @@ def test_config_loading_and_validation(tmp_path: Path) -> None:
     with pytest.raises(GatewayConfigError):
         load_gateway_config(bad)
 
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe")
+    with pytest.raises(GatewayConfigError, match=r"bad_utf8\.json"):
+        load_gateway_config(bad_utf8)
+
     incomplete = tmp_path / "incomplete.json"
     incomplete.write_text(json.dumps({"upstreams": [{"host": "x"}]}))
     with pytest.raises(GatewayConfigError, match="required field"):

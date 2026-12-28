@@ -267,7 +267,7 @@ def load_gateway_config(path: Path) -> list[Route]:
     location = path.resolve()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise GatewayConfigError(f"{location} is not valid JSON ({exc})") from exc
     routes: list[Route] = []
     entries = raw.get("upstreams", []) if isinstance(raw, dict) else None
