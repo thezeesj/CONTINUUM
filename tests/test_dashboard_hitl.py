@@ -391,4 +391,17 @@ def test_authorize_hitl_requires_env_token(monkeypatch: pytest.MonkeyPatch) -> N
     authorize_hitl("op-secret")
 
 
+def test_non_utf8_post_body_is_refused_with_400(db: str, addr: str) -> None:
+    """A non-UTF-8 POST body is malformed input: 400 instead of crashing the
+    handler thread and dropping the connection unanswered (#2640)."""
+    conn = http.client.HTTPConnection(addr, timeout=10)
+    conn.request("POST", "/action/confirm", body=b"\xff\xfe", headers={"Content-Length": "2"})
+    resp = conn.getresponse()
+    body = resp.read().decode()
+    conn.close()
+    assert resp.status == 400
+    assert "400 Bad Request" in body
+    assert "UTF-8" in body
+
+
 EOF_MARK = None
