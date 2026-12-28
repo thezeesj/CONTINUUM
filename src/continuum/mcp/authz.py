@@ -658,8 +658,8 @@ def _from_file(path: Path) -> tuple[list[str], Any, str] | None:
     if not path.is_file():
         return None
     try:
-        data: Any = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        data: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read MCP policy at {path}: {exc}") from exc
 
     declared: Any = None

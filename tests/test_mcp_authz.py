@@ -661,6 +661,21 @@ def test_load_client_policy_schema_validation_refusals(
         load_client_policy(path)
 
 
+def test_load_client_policy_invalid_utf8_and_non_ascii_utf8(tmp_path: Path) -> None:
+    path = tmp_path / POLICY_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xfe")
+    with pytest.raises(ValueError, match="cannot read MCP policy"):
+        load_client_policy(path)
+
+    path.write_text(json.dumps({"allow": ["Straße"]}), encoding="utf-8")
+    names, aliases, source = load_client_policy(path) or ([], None, "")
+    assert names == ["Straße"]
+    assert aliases is None
+    assert source == str(path)
+    assert load_policy(root=tmp_path, env={}).permits("STRASSE")
+
+
 # --- reading the caller's identity ------------------------------------------ #
 
 
