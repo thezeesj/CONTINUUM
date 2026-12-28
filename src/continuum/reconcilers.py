@@ -100,7 +100,218 @@ _COMMAND_KEYS = {"command", "timeout"}
 _BUILTIN_KEYS = {
     "otel_span": {"tool", "identity"},
     "artifact_check": {"path", "path_key", "expect_sha256"},
+    "http_status": {
+        "url",
+        "url_key",
+        "method",
+        "headers",
+        "expected_status",
+        "absent_status",
+        "timeout",
+    },
+    "sql_query": {
+        "dsn",
+        "query",
+        "params",
+        "param_keys",
+        "expected_count",
+        "expected_value",
+        "timeout",
+    },
+    "s3_head": {
+        "url",
+        "url_key",
+        "endpoint",
+        "endpoint_key",
+        "bucket",
+        "bucket_key",
+        "key",
+        "key_key",
+        "region",
+        "access_key_id",
+        "secret_access_key",
+        "session_token",
+        "timeout",
+    },
 }
+
+
+def _validate_timeout(spec: Mapping[str, Any], path: Path, action_type: str) -> float:
+    timeout = spec.get("timeout", _DEFAULT_TIMEOUT)
+    # ``bool`` subclasses ``int``, so a JSON ``true`` clears the numeric
+    # check and registers as a one second timeout.
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ReconcilerConfigError(
+            f"{path}: probe {action_type!r} 'timeout' must be a positive number"
+        )
+    return float(timeout)
+
+
+def _validate_status_codes(
+    value: Any,
+    field: str,
+    location: Path,
+    action_type: str,
+) -> list[int]:
+    items = [value] if isinstance(value, int) and not isinstance(value, bool) else value
+    if not isinstance(items, list) or not items:
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} '{field}' must be an int or non-empty list of HTTP status codes"
+        )
+    codes: list[int] = []
+    for item in items:
+        if isinstance(item, bool) or not isinstance(item, int) or not (100 <= item <= 599):
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} '{field}' contains invalid status code {item!r}"
+            )
+        codes.append(item)
+    return codes
+
+
+def _validate_nonempty_str_fields(
+    spec: Mapping[str, Any],
+    fields: tuple[str, ...],
+    location: Path,
+    action_type: str,
+) -> None:
+    for key in fields:
+        if key in spec:
+            val = spec[key]
+            if not isinstance(val, str) or not val.strip():
+                raise ReconcilerConfigError(
+                    f"{location}: probe {action_type!r} '{key}' must be a non-empty string"
+                )
+
+
+def _validate_http_status_spec(
+    spec: Mapping[str, Any],
+    entry: dict[str, Any],
+    location: Path,
+    action_type: str,
+) -> None:
+    _validate_nonempty_str_fields(spec, ("url", "url_key", "method"), location, action_type)
+    if "url" not in spec and "url_key" not in spec:
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} of type 'http_status' needs 'url' or 'url_key'"
+        )
+    if "url" in spec and not spec["url"].startswith(("http://", "https://")):
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} 'url' must be an http(s) URL"
+        )
+    method = str(spec.get("method", "GET")).upper()
+    if method not in ("GET", "HEAD"):
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} 'method' must be 'GET' or 'HEAD'"
+        )
+    entry["method"] = method
+    if "headers" in spec:
+        headers = spec["headers"]
+        if not isinstance(headers, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in headers.items()
+        ):
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} 'headers' must be a string-to-string object"
+            )
+    expected = _validate_status_codes(
+        spec.get("expected_status", [200]), "expected_status", location, action_type
+    )
+    entry["expected_status"] = expected
+    if "absent_status" in spec:
+        absent = _validate_status_codes(
+            spec["absent_status"], "absent_status", location, action_type
+        )
+        overlap = sorted(set(expected) & set(absent))
+        if overlap:
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} expected_status and absent_status overlap on {overlap}"
+            )
+        entry["absent_status"] = absent
+    entry["timeout"] = _validate_timeout(spec, location, action_type)
+
+
+def _validate_sql_query_spec(
+    spec: Mapping[str, Any],
+    entry: dict[str, Any],
+    location: Path,
+    action_type: str,
+) -> None:
+    from continuum.evidence import validate_readonly_sql
+
+    _validate_nonempty_str_fields(spec, ("dsn", "query"), location, action_type)
+    if "dsn" not in spec or "query" not in spec:
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} of type 'sql_query' needs 'dsn' and 'query'"
+        )
+    try:
+        entry["query"] = validate_readonly_sql(spec["query"])
+    except ValueError as exc:
+        raise ReconcilerConfigError(f"{location}: probe {action_type!r}: {exc}") from exc
+    if "params" in spec and "param_keys" in spec:
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} cannot specify both 'params' and 'param_keys'"
+        )
+    if "params" in spec and not isinstance(spec["params"], (list, dict)):
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} 'params' must be a list or object"
+        )
+    if "param_keys" in spec:
+        pk = spec["param_keys"]
+        valid_list = isinstance(pk, list) and all(isinstance(k, str) and k for k in pk)
+        valid_dict = isinstance(pk, dict) and all(
+            isinstance(k, str) and k and isinstance(v, str) and v for k, v in pk.items()
+        )
+        if not (valid_list or valid_dict):
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} 'param_keys' must be a list or mapping of strings"
+            )
+    if "expected_count" in spec:
+        cnt = spec["expected_count"]
+        if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 0:
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} 'expected_count' must be a non-negative int"
+            )
+    entry["timeout"] = _validate_timeout(spec, location, action_type)
+
+
+def _validate_s3_head_spec(
+    spec: Mapping[str, Any],
+    entry: dict[str, Any],
+    location: Path,
+    action_type: str,
+) -> None:
+    _validate_nonempty_str_fields(
+        spec,
+        (
+            "url",
+            "url_key",
+            "endpoint",
+            "endpoint_key",
+            "bucket",
+            "bucket_key",
+            "key",
+            "key_key",
+            "region",
+            "access_key_id",
+            "secret_access_key",
+            "session_token",
+        ),
+        location,
+        action_type,
+    )
+    has_url = "url" in spec or "url_key" in spec
+    has_bucket = "bucket" in spec or "bucket_key" in spec
+    has_key = "key" in spec or "key_key" in spec
+    if not has_url and not (has_bucket and has_key):
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} of type 's3_head' needs 'url'/'url_key' "
+            "or both 'bucket'/'bucket_key' and 'key'/'key_key'"
+        )
+    for url_field in ("url", "endpoint"):
+        if url_field in spec and not spec[url_field].startswith(("http://", "https://")):
+            raise ReconcilerConfigError(
+                f"{location}: probe {action_type!r} '{url_field}' must be an http(s) URL"
+            )
+    entry["timeout"] = _validate_timeout(spec, location, action_type)
 
 
 def load_reconcilers(path: Path) -> dict[str, dict[str, Any]]:
@@ -152,19 +363,9 @@ def load_reconcilers(path: Path) -> dict[str, dict[str, Any]]:
                 raise ReconcilerConfigError(
                     f"{location}: probe {action_type!r} needs a string 'command'"
                 )
-            timeout = spec.get("timeout", _DEFAULT_TIMEOUT)
-            # ``bool`` subclasses ``int``, so a JSON ``true`` clears the numeric
-            # check and registers as a one second timeout. Every probe would then
-            # be killed just after it starts and its action would reach the human
-            # queue carrying a timeout detail, rather than the config error this
-            # arm promises.
-            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-                raise ReconcilerConfigError(
-                    f"{path}: probe {action_type!r} 'timeout' must be a positive number"
-                )
             probes[action_type] = {
                 "command": spec["command"],
-                "timeout": float(timeout),
+                "timeout": _validate_timeout(spec, path, action_type),
             }
             continue
         if not isinstance(kind, str):
@@ -192,6 +393,12 @@ def load_reconcilers(path: Path) -> dict[str, dict[str, Any]]:
             )
         entry: dict[str, Any] = {"type": kind}
         entry.update({k: v for k, v in spec.items() if k in allowed})
+        if kind == "http_status":
+            _validate_http_status_spec(spec, entry, location, action_type)
+        elif kind == "sql_query":
+            _validate_sql_query_spec(spec, entry, location, action_type)
+        elif kind == "s3_head":
+            _validate_s3_head_spec(spec, entry, location, action_type)
         probes[action_type] = entry
     return probes
 

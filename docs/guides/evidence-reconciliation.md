@@ -80,6 +80,70 @@ that exists but does not match is somebody else's write, so the probe declines t
 attribute it and the action stays uncertain rather than being settled from
 evidence that is not actually about it.
 
+## Built-in remote and database probes
+
+In addition to `otel_span` and `artifact_check`, `.continuum/reconcilers.json`
+supports three built-in probes for common external side effects:
+
+### `http_status`
+
+Probes an HTTP(S) endpoint using read-only `GET` or `HEAD`:
+
+```json
+{"probes": {
+  "api.create": {
+    "type": "http_status",
+    "url_key": "endpoint",
+    "method": "HEAD",
+    "expected_status": [200, 201],
+    "absent_status": 404,
+    "timeout": 5
+  }
+}}
+```
+
+- Keys: `url` or `url_key` (required), `method` (`"GET"` or `"HEAD"`, default `"GET"`), `headers` (string map), `expected_status` (int or list of ints, default `[200]`), `absent_status` (optional int or list of ints), `timeout` (positive number, default `10.0`).
+- Responses matching `expected_status` settle `occurred=true`; responses matching `absent_status` settle `occurred=false`. Auth errors (`401`/`403`), rate limits (`429`), `5xx`, redirects, timeouts, and network errors stay unresolved.
+
+### `sql_query`
+
+Runs a single read-only `SELECT` or `WITH` query against SQLite (stdlib `sqlite3`) or PostgreSQL (optional `psycopg`):
+
+```json
+{"probes": {
+  "db.insert": {
+    "type": "sql_query",
+    "dsn": "sqlite:///app.db",
+    "query": "SELECT id FROM invoices WHERE id = ?",
+    "param_keys": ["invoice_id"],
+    "expected_count": 1,
+    "timeout": 5
+  }
+}}
+```
+
+- Keys: `dsn` and `query` (required), `params` or `param_keys` (list or dict), `expected_count` (non-negative int), `expected_value` (scalar compared against first column of first row), `timeout` (positive number, default `10.0`).
+- Writes, DDL, and multi-statement queries are rejected. Connection, driver, timeout, and query errors stay unresolved.
+
+### `s3_head`
+
+Checks object existence with `HEAD` against a pre-signed/public HTTP endpoint or credentialed S3 (via optional `boto3`):
+
+```json
+{"probes": {
+  "s3.upload": {
+    "type": "s3_head",
+    "endpoint": "https://s3.example.com",
+    "bucket": "artifacts",
+    "key_key": "object_key",
+    "timeout": 5
+  }
+}}
+```
+
+- Keys: `url` or `url_key` (for pre-signed URLs), or `bucket`/`bucket_key` with `key`/`key_key` plus optional `endpoint`/`endpoint_key`, `region`, `access_key_id`, `secret_access_key`, `session_token`, and `timeout` (positive number, default `10.0`).
+- `200` settles `occurred=true`; `404` / `NoSuchKey` settles `occurred=false`; `401`/`403`, `5xx`, redirects, timeouts, and connection errors stay unresolved.
+
 ## Strict mode
 
 `continuum reconcile --strict` escalates any action a probe could not settle to
