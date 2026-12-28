@@ -824,3 +824,18 @@ def test_resume_with_malformed_registry_warns_but_keeps_the_verdict(
     # The bell is broken, not the verdict: same exit code, one warning.
     assert code == ExitCode.REQUIRES_HUMAN
     assert "warning:" in err and "notification skipped" in err
+
+
+def test_registry_rejects_unhashable_events_and_invalid_utf8(tmp_path: Path) -> None:
+    unhashable = tmp_path / "unhashable.json"
+    unhashable.write_text(
+        json.dumps({"endpoints": [{"url": "http://localhost:8000", "events": [{}]}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(WebhookConfigError, match="must be strings"):
+        load_webhook_registry(unhashable)
+
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe")
+    with pytest.raises(WebhookConfigError, match="not valid JSON"):
+        load_webhook_registry(bad_utf8)

@@ -112,7 +112,7 @@ def load_webhook_registry(path: Path) -> WebhookRegistry:
     location = path.resolve()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WebhookConfigError(f"{location} is not valid JSON ({exc})") from exc
     if not isinstance(raw, dict):
         raise WebhookConfigError(f"{location}: expected a JSON object")
@@ -136,6 +136,11 @@ def load_webhook_registry(path: Path) -> WebhookRegistry:
         events = entry.get("events", [EVENT_REQUEST_HUMAN])
         if not isinstance(events, list) or not events:
             raise WebhookConfigError(f"{location}: 'events' must be a non-empty list")
+        non_strings = [e for e in events if not isinstance(e, str)]
+        if non_strings:
+            raise WebhookConfigError(
+                f"{location}: 'events' entries must be strings, got {non_strings!r}"
+            )
         unknown = [e for e in events if e not in _KNOWN_EVENTS]
         if unknown:
             # A typo'd event name would silently never fire, which is the
