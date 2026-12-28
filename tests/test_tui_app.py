@@ -8,18 +8,38 @@ formats lines, the second reads a number and returns a string or ``None``.
 
 from __future__ import annotations
 
-import curses
 import io
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+try:
+    import curses
+except ModuleNotFoundError:  # Windows lacks _curses unless an extra package is installed
+    curses = None  # type: ignore[assignment]
 
 from continuum.actions import ActionLedger
 from continuum.cli import main
 from continuum.storage import SQLiteStorage
 from continuum.tui import TuiApp
 from continuum.tui.app import _key_name
+
+_CURSES_STUB = SimpleNamespace(
+    KEY_UP=259,
+    KEY_DOWN=258,
+    KEY_LEFT=260,
+    KEY_RIGHT=261,
+    KEY_ENTER=343,
+    KEY_RESIZE=410,
+    KEY_BACKSPACE=263,
+    KEY_F1=265,
+)
+
+
+def _curses_mod() -> object:
+    return curses if curses is not None else _CURSES_STUB
 
 
 def _run(*argv: str) -> tuple[int, str, str]:
@@ -83,26 +103,29 @@ def test_render_detail_tab_leaves_the_lines_alone_for_an_unknown_tab(
 
 def test_key_name_maps_special_keys_to_the_names_the_app_dispatches() -> None:
     """Every special code the driver maps, plus the plain newline codes."""
-    assert _key_name(curses, curses.KEY_UP) == "up"
-    assert _key_name(curses, curses.KEY_DOWN) == "down"
-    assert _key_name(curses, curses.KEY_LEFT) == "left"
-    assert _key_name(curses, curses.KEY_RIGHT) == "right"
-    assert _key_name(curses, curses.KEY_ENTER) == "enter"
-    assert _key_name(curses, curses.KEY_RESIZE) == "resize"
-    assert _key_name(curses, curses.KEY_BACKSPACE) == "esc"
-    assert _key_name(curses, 10) == "enter"
-    assert _key_name(curses, 13) == "enter"
-    assert _key_name(curses, 27) == "esc"
+    mod = _curses_mod()
+    assert _key_name(mod, mod.KEY_UP) == "up"
+    assert _key_name(mod, mod.KEY_DOWN) == "down"
+    assert _key_name(mod, mod.KEY_LEFT) == "left"
+    assert _key_name(mod, mod.KEY_RIGHT) == "right"
+    assert _key_name(mod, mod.KEY_ENTER) == "enter"
+    assert _key_name(mod, mod.KEY_RESIZE) == "resize"
+    assert _key_name(mod, mod.KEY_BACKSPACE) == "esc"
+    assert _key_name(mod, 10) == "enter"
+    assert _key_name(mod, 13) == "enter"
+    assert _key_name(mod, 27) == "esc"
 
 
 def test_key_name_returns_a_character_for_a_printable_code() -> None:
     """Other single-byte codes become their character, so letters work."""
-    assert _key_name(curses, ord("y")) == "y"
-    assert _key_name(curses, ord("1")) == "1"
+    mod = _curses_mod()
+    assert _key_name(mod, ord("y")) == "y"
+    assert _key_name(mod, ord("1")) == "1"
 
 
 def test_key_name_returns_none_for_codes_it_cannot_name() -> None:
     """Zero and wide key codes have no name; the driver must not draw one."""
-    assert _key_name(curses, 0) is None
-    assert _key_name(curses, 256) is None
-    assert _key_name(curses, curses.KEY_F1) is None
+    mod = _curses_mod()
+    assert _key_name(mod, 0) is None
+    assert _key_name(mod, 256) is None
+    assert _key_name(mod, mod.KEY_F1) is None
