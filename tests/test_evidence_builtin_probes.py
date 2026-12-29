@@ -6,7 +6,7 @@ import http.server
 import json
 import socket
 import sqlite3
-import subprocess
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -475,5 +475,7 @@ def test_importing_evidence_and_reconcilers_does_not_import_optional_drivers() -
         "assert 'psycopg' not in sys.modules; "
         "assert 'boto3' not in sys.modules"
     )
-    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    res = subprocess.run(  # nosec B603
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
     assert res.returncode == 0, res.stderr
