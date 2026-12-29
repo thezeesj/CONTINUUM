@@ -270,6 +270,10 @@ def _validate_sql_query_spec(
             raise ReconcilerConfigError(
                 f"{location}: probe {action_type!r} 'expected_count' must be a non-negative int"
             )
+    if "expected_value" in spec and isinstance(spec["expected_value"], (list, dict)):
+        raise ReconcilerConfigError(
+            f"{location}: probe {action_type!r} 'expected_value' must be a scalar"
+        )
     entry["timeout"] = _validate_timeout(spec, location, action_type)
 
 

@@ -112,6 +112,8 @@ def _unused_port() -> int:
         {"type": "sql_query", "dsn": ":memory:", "query": "DROP TABLE items"},
         {"type": "sql_query", "dsn": ":memory:", "query": "SELECT 1; SELECT 2"},
         {"type": "sql_query", "dsn": ":memory:", "query": "PRAGMA user_version"},
+        {"type": "sql_query", "dsn": ":memory:", "query": "SELECT 1", "expected_value": [1]},
+        {"type": "sql_query", "dsn": ":memory:", "query": "SELECT 1", "expected_count": True},
         {"type": "s3_head"},
         {"type": "s3_head", "bucket": "b"},
         {"type": "s3_head", "url": "http://localhost/ok", "bogus": "x"},
@@ -165,6 +167,17 @@ def test_http_status_settles_true_false_and_keeps_ambiguous_unresolved(tmp_path:
             (act1,) = ActionLedger(store, "run_1").all()
             assert act1.status is ActionStatus.COMPLETED
             assert act1.result is not None and act1.result["status"] == 200
+
+        # Credentials in the URL or query string do not persist in evidence.
+        db_secret = tmp_path / "db_secret.sqlite"
+        _seed_pending(db_secret, "api.call", {"endpoint": f"{base}/created?token=secret"})
+        rep_secret = settle_run(SQLiteStorage(str(db_secret)), "run_1", probes)
+        assert rep_secret.settled == 1
+        with SQLiteStorage(str(db_secret)) as store:
+            (act_secret,) = ActionLedger(store, "run_1").all()
+            assert act_secret.result is not None
+            assert "secret" not in str(act_secret.result)
+            assert act_secret.external_id is not None and "secret" not in act_secret.external_id
 
         # 404 (configured absent_status) -> occurred=False
         db2 = tmp_path / "db2.sqlite"
@@ -235,6 +248,27 @@ def test_sql_query_sqlite_settles_true_false_and_error(tmp_path: Path) -> None:
     rep1 = settle_run(SQLiteStorage(str(db1)), "run_1", probes)
     assert rep1.settled == 1 and rep1.settled_true
 
+    # Both expectations configured: the value must match too.
+    both_probes = load_reconcilers(
+        _write_registry(
+            tmp_path,
+            {
+                "db.send": {
+                    "type": "sql_query",
+                    "dsn": f"sqlite:///{target_db.as_posix()}",
+                    "query": "SELECT status FROM invoices WHERE id = ?",
+                    "param_keys": ["invoice_id"],
+                    "expected_count": 1,
+                    "expected_value": "paid",
+                }
+            },
+        )
+    )
+    db_both = tmp_path / "c_both.sqlite"
+    _seed_pending(db_both, "db.send", {"invoice_id": "INV-1"})
+    rep_both = settle_run(SQLiteStorage(str(db_both)), "run_1", both_probes)
+    assert rep_both.settled == 1 and rep_both.settled_false
+
     # Missing row -> occurred=False
     db2 = tmp_path / "c2.sqlite"
     _seed_pending(db2, "db.send", {"invoice_id": "INV-999"})
@@ -294,6 +328,7 @@ def test_s3_head_http_endpoint_settles_200_404_and_keeps_errors_unresolved(
 ) -> None:
     routes = {
         "/my-bucket/reports/ok.pdf": (200, {"ETag": '"etag-123"'}, 0.0),
+        "/my-bucket//reports/leading.pdf": (200, {}, 0.0),
         "/my-bucket/reports/missing.pdf": (404, {}, 0.0),
         "/my-bucket/reports/denied.pdf": (403, {}, 0.0),
         "/my-bucket/reports/boom.pdf": (500, {}, 0.0),
@@ -323,6 +358,12 @@ def test_s3_head_http_endpoint_settles_200_404_and_keeps_errors_unresolved(
         with SQLiteStorage(str(db1)) as store:
             (act1,) = ActionLedger(store, "run_1").all()
             assert act1.external_id == '"etag-123"'
+
+        # A leading slash in the key stays part of the object path.
+        db_lead = tmp_path / "s3_lead.sqlite"
+        _seed_pending(db_lead, "s3.put", {"object_key": "/reports/leading.pdf"})
+        rep_lead = settle_run(SQLiteStorage(str(db_lead)), "run_1", probes)
+        assert rep_lead.settled == 1 and rep_lead.settled_true
 
         # 404 -> occurred=False
         db2 = tmp_path / "s3_2.sqlite"

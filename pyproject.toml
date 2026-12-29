@@ -150,6 +150,11 @@ ignore_missing_imports = true
 module = ["playwright", "playwright.*", "kubernetes"]
 ignore_missing_imports = true
 
+# boto3 backs the credentialed s3_head reconciler probe and is imported lazily.
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
+
 # opentelemetry backs the [otel] span bridge and crewai the thin hook adapter.
 [[tool.mypy.overrides]]
 module = ["opentelemetry.*", "crewai", "crewai.*", "crewai.hooks"]

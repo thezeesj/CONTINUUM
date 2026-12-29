@@ -398,6 +398,20 @@ def _http_probe_request(
         return int(exc.code), resp_headers
 
 
+def _redact_url(url: str) -> str:
+    """Return the URL without userinfo, query, or fragment for persistence."""
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
 def _resolve_str_arg(
     literal: str | None,
     arg_key: str | None,
@@ -462,26 +476,27 @@ class HttpStatusReconciler(Reconciler):
             headers=self._headers,
             timeout=self._timeout,
         )
+        safe_target = _redact_url(target)
         evidence = {
-            "url": target,
+            "url": safe_target,
             "method": self._method,
             "status": status,
             **({"etag": resp_headers["etag"]} if "etag" in resp_headers else {}),
         }
-        ext_id = f"{self._method} {target} -> {status}"
+        ext_id = f"{self._method} {safe_target} -> {status}"
         if status in self._expected:
             return Resolution(
                 occurred=True,
                 external_id=ext_id,
                 result=evidence,
-                note=f"http_status {self._method} {target} returned {status}",
+                note=f"http_status {self._method} {safe_target} returned {status}",
             )
         if status in self._absent:
             return Resolution(
                 occurred=False,
                 external_id=ext_id,
                 result=evidence,
-                note=f"http_status {self._method} {target} returned absent status {status}",
+                note=f"http_status {self._method} {safe_target} returned absent status {status}",
             )
         return None
 
@@ -655,12 +670,12 @@ class SqlQueryReconciler(Reconciler):
 
         row_count = len(rows)
         first_val = rows[0][0] if row_count > 0 and len(rows[0]) > 0 else None
+        checks: list[bool] = []
         if self._expected_count is not None:
-            matched = row_count == self._expected_count
-        elif self._has_expected_value:
-            matched = row_count > 0 and first_val == self._expected_value
-        else:
-            matched = row_count > 0
+            checks.append(row_count == self._expected_count)
+        if self._has_expected_value:
+            checks.append(row_count > 0 and first_val == self._expected_value)
+        matched = all(checks) if checks else row_count > 0
 
         evidence: dict[str, Any] = {"row_count": row_count}
         if row_count > 0 and len(rows[0]) > 0:
@@ -809,7 +824,7 @@ class S3HeadReconciler(Reconciler):
     def resolve(self, action: Action) -> Resolution | None:
         direct_url = _resolve_str_arg(self._url, self._url_key, action)
         if direct_url is not None:
-            return self._resolve_http_head(direct_url, direct_url)
+            return self._resolve_http_head(direct_url, _redact_url(direct_url))
 
         bucket = _resolve_str_arg(self._bucket, self._bucket_key, action)
         key = _resolve_str_arg(self._key, self._key_key, action)
@@ -831,7 +846,7 @@ class S3HeadReconciler(Reconciler):
                     f"s3_head endpoint must be an http(s) URL, got {endpoint!r}"
                 )
             base_path = parts.path.rstrip("/")
-            obj_path = f"{base_path}/{quote(bucket, safe='')}/{quote(key.lstrip('/'), safe='/')}"
+            obj_path = f"{base_path}/{quote(bucket, safe='')}/{quote(key, safe='/')}"
             target_url = urlunsplit((parts.scheme, parts.netloc, obj_path, "", ""))
             return self._resolve_http_head(target_url, f"s3://{bucket}/{key}")
 
