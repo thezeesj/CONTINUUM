@@ -284,7 +284,7 @@ scoped to the same six directories CI lints (`src/`, `tests/`, `examples/`,
 ```yaml
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args: [--fix]
