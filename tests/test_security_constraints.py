@@ -359,3 +359,71 @@ def test_reinject_constraint_pins_unverified_path_is_idempotent(tmp_path: Path) 
         assert len(storage.read_events(run_id)) == count_after_first
     finally:
         storage.close()
+
+
+def test_registry_source_property_returns_source(tmp_path: Path) -> None:
+    target = _write(tmp_path, GOOD)
+    registry = load_constraints(target, asserted_by=Origin.HUMAN)
+    assert registry.source == str(target)
+
+    mapped = _from_mapping(GOOD, source="custom-label")
+    assert mapped.source == "custom-label"
+
+
+def test_from_mapping_rejects_non_dict_top_level() -> None:
+    with pytest.raises(
+        ConstraintRegistryError,
+        match="must be a JSON object with a 'constraints' list",
+    ):
+        _from_mapping(["not-a-dict"], source="bad.json")
+
+
+def test_spec_from_mapping_rejects_non_dict_item() -> None:
+    with pytest.raises(
+        ConstraintRegistryError,
+        match="constraint #1 must be a JSON object, got str",
+    ):
+        _from_mapping({"constraints": ["not-an-object"]}, source="bad.json")
+
+
+def test_spec_from_mapping_rejects_oversized_predicate() -> None:
+    oversized = "x" * (_MAX_PREDICATE_CHARS + 1)
+    with pytest.raises(
+        ConstraintRegistryError,
+        match=f"predicate exceeds {_MAX_PREDICATE_CHARS} characters",
+    ):
+        _from_mapping(
+            {"constraints": [{"id": "c1", "predicate": oversized}]},
+            source="bad.json",
+        )
+
+
+def test_spec_from_mapping_scope_none_defaults_to_empty_tuple() -> None:
+    registry = _from_mapping(
+        {"constraints": [{"id": "c1", "predicate": "stay safe", "scope": None}]},
+        source="ok.json",
+    )
+    assert list(registry)[0].scope == ()
+
+
+def test_spec_from_mapping_rejects_invalid_scope_type() -> None:
+    with pytest.raises(
+        ConstraintRegistryError,
+        match="scope must be a string or a list of strings",
+    ):
+        _from_mapping(
+            {"constraints": [{"id": "c1", "predicate": "stay safe", "scope": 123}]},
+            source="bad.json",
+        )
+
+
+def test_spec_from_mapping_rejects_oversized_scope() -> None:
+    too_many = [f"tool_{i}" for i in range(_MAX_SCOPE_ENTRIES + 1)]
+    with pytest.raises(
+        ConstraintRegistryError,
+        match=f"scope lists at most {_MAX_SCOPE_ENTRIES} entries",
+    ):
+        _from_mapping(
+            {"constraints": [{"id": "c1", "predicate": "stay safe", "scope": too_many}]},
+            source="bad.json",
+        )
