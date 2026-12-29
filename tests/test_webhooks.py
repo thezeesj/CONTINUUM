@@ -826,6 +826,38 @@ def test_resume_with_malformed_registry_warns_but_keeps_the_verdict(
     assert "warning:" in err and "notification skipped" in err
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected_msg"),
+    [
+        ({"endpoints": ["not_an_object"]}, "each endpoint must be an object"),
+        ({"endpoints": [{"url": "https://ok", "secret": []}]}, "'secret' must be a string"),
+        (
+            {"endpoints": [{"url": "https://ok", "retries": -1}]},
+            "'retries' must be a non-negative int",
+        ),
+        (
+            {"endpoints": [{"url": "https://ok", "retries": True}]},
+            "'retries' must be a non-negative int",
+        ),
+        (
+            {"endpoints": [{"url": "https://ok", "timeout": 0}]},
+            "'timeout' must be a positive number",
+        ),
+        (
+            {"endpoints": [{"url": "https://ok", "timeout": False}]},
+            "'timeout' must be a positive number",
+        ),
+    ],
+)
+def test_registry_endpoint_validation_refusals(
+    tmp_path: Path, payload: dict[str, object], expected_msg: str
+) -> None:
+    p = tmp_path / "webhooks.json"
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(WebhookConfigError, match=expected_msg):
+        load_webhook_registry(p)
+
+
 def test_registry_rejects_unhashable_events_and_invalid_utf8(tmp_path: Path) -> None:
     unhashable = tmp_path / "unhashable.json"
     unhashable.write_text(
