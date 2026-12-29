@@ -1456,3 +1456,36 @@ async def test_confirm_handler_refusal_carries_its_reason(store: SQLiteStorage) 
             {"run_id": "missing"},
             context=fake_context(ALLOWED, auth_token="confirm-secret"),
         )
+
+
+def test_load_auth_explicit_tokens_argument() -> None:
+    from continuum.mcp.authz import load_auth
+
+    policy = load_auth(tokens={"test_agent": "secret123"})
+    assert policy.source == "argument"
+    assert policy.tokens == {"test_agent": "secret123"}
+
+
+def test_extract_auth_token_malformed_context() -> None:
+    from continuum.mcp.authz import _extract_auth_token
+
+    class BadSession:
+        @property
+        def client_params(self):
+            raise AttributeError("broken client_params")
+
+    class BadContext:
+        session = BadSession()
+
+    assert _extract_auth_token(BadContext()) is None
+
+    class NonDictMetaParams:
+        meta = "not_a_dict"
+
+    class NonDictMetaSession:
+        client_params = NonDictMetaParams()
+
+    class NonDictMetaContext:
+        session = NonDictMetaSession()
+
+    assert _extract_auth_token(NonDictMetaContext()) is None
