@@ -298,7 +298,9 @@ def make_dashboard_server(
         def do_GET(self) -> None:
             """Serve the run index, or one run's detail page under ``/runs/<id>``."""
             if self.path.startswith("/runs/"):
-                run_id = self.path.split("/runs/")[1].split("?")[0].split("/")[0]
+                run_id = urllib.parse.unquote(
+                    self.path.split("/runs/")[1].split("?")[0].split("/")[0]
+                )
                 content = render_run_detail_html(storage, run_id)
                 # A run nobody has ever written to must not answer 200. The body
                 # already says "Run not found", but the status is what anything

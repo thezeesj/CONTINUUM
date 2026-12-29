@@ -625,3 +625,26 @@ def test_get_serves_run_detail_and_404s_for_an_unknown_run(tmp_path: Path) -> No
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_get_url_decodes_run_id(tmp_path: Path) -> None:
+    db = str(tmp_path / "runs_encoded.db")
+    with SQLiteStorage(db) as store:
+        store.create_run(Run(run_id="run 1", goal="g"))
+
+    server = make_dashboard_server(SQLiteStorage(db), port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    addr = f"127.0.0.1:{server.server_address[1]}"
+    try:
+        conn = http.client.HTTPConnection(addr, timeout=10)
+        conn.request("GET", "/runs/run%201")
+        resp = conn.getresponse()
+        body = resp.read().decode()
+        conn.close()
+        assert resp.status == 200
+        assert "Run run 1" in body
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
