@@ -475,7 +475,7 @@ def test_importing_evidence_and_reconcilers_does_not_import_optional_drivers() -
         "assert 'psycopg' not in sys.modules; "
         "assert 'boto3' not in sys.modules"
     )
-    res = subprocess.run(  # nosec B603
+    res = subprocess.run(  # nosec B603  # nosemgrep
         [sys.executable, "-c", code], capture_output=True, text=True
     )
     assert res.returncode == 0, res.stderr
