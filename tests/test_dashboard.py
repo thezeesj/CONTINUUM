@@ -648,3 +648,36 @@ def test_get_url_decodes_run_id(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_post_rejects_invalid_utf8_and_truncated_bodies(tmp_path: Path) -> None:
+    db = str(tmp_path / "post_errors.db")
+    with SQLiteStorage(db) as store:
+        store.create_run(Run(run_id="run_1", goal="g"))
+
+    server = make_dashboard_server(SQLiteStorage(db), port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = "127.0.0.1", server.server_address[1]
+    try:
+        bad_body = b"\xff\xfe"
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.sendall(
+                f"POST /action/confirm HTTP/1.1\r\nHost: {host}\r\nContent-Length: {len(bad_body)}\r\nConnection: close\r\n\r\n".encode()
+                + bad_body
+            )
+            s.shutdown(socket.SHUT_WR)
+            resp = s.recv(4096)
+        assert b"400 Bad Request" in resp
+
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.sendall(
+                f"POST /action/confirm HTTP/1.1\r\nHost: {host}\r\nContent-Length: 100\r\n\r\nrun_id=run_1".encode()
+            )
+            s.shutdown(socket.SHUT_WR)
+            resp = s.recv(4096)
+        assert b"408 Request Timeout" in resp
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

@@ -375,6 +375,13 @@ def make_dashboard_server(
                 )
                 return
             raw = self.rfile.read(length) if length else b""
+            if len(raw) != length:
+                self.close_connection = True
+                self._html(
+                    "<h1>408 Request Timeout</h1><p>incomplete request body</p>",
+                    code=408,
+                )
+                return
             try:
                 decoded = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
