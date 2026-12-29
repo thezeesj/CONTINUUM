@@ -6,7 +6,7 @@ Recount with the repository root as the working directory.
 
 ## Modules
 
-- Count: 160
+- Count: 161
 - Command:
 
   ```bash
@@ -17,7 +17,7 @@ Recount with the repository root as the working directory.
 
 ## Test files
 
-- Count: 319
+- Count: 329
 - Command:
 
   ```bash
@@ -28,7 +28,7 @@ Recount with the repository root as the working directory.
 
 ## Collected tests
 
-- Count: 6251
+- Count: 6495
 - Command:
 
   ```bash
