@@ -489,3 +489,79 @@ def test_recovery_engine_and_resume_surface_exhausted_budgets(
     resumed = json.loads(out)
     assert resumed["budget_status"]["exhausted"] is True
     assert resumed["budget_status"]["exhausted_budgets"]
+
+
+def test_check_action_budgets_rejects_invalid_budget_mode() -> None:
+    from continuum.gate import GateConfigError, check_action_budgets
+
+    with pytest.raises(GateConfigError, match="budget_mode"):
+        check_action_budgets(
+            "send_invoice",
+            {},
+            run_id="run_1",
+            budgets={"action_types": {"send_invoice": {"max_attempts": 1}}},
+            budget_mode="invalid_mode",
+        )
+
+
+def test_check_action_budgets_skips_unconfigured_unused_dependency_with_ledger(
+    tmp_path: Path,
+) -> None:
+    from continuum.gate import check_action_budgets
+
+    ledger = RecoveryLedger(FileLedgerBackend(str(tmp_path / "ledger")))
+    result = check_action_budgets(
+        "send_invoice",
+        {},
+        run_id="run_1",
+        budgets={"action_types": {"send_invoice": {"max_attempts": 2}}},
+        recovery_ledger=ledger,
+        dependency="ext:billing",
+    )
+    assert result is not None
+    assert [c["budget_type"] for c in result["checks"]] == ["action_type"]
+    assert result["exhausted"] is False
+
+
+def test_check_action_budgets_dependency_without_ledger() -> None:
+    from continuum.gate import check_action_budgets
+
+    result = check_action_budgets(
+        "send_invoice",
+        {},
+        run_id="run_1",
+        budgets={
+            "action_types": {"send_invoice": {"max_attempts": 2}},
+            "dependency_budgets": {"ext:billing": 3},
+        },
+        recovery_ledger=None,
+        dependency="ext:billing",
+    )
+    assert result is not None
+    dep_checks = [c for c in result["checks"] if c["budget_type"] == "dependency"]
+    assert len(dep_checks) == 1
+    assert dep_checks[0] == {
+        "budget_type": "dependency",
+        "target": "ext:billing",
+        "attempts": 0,
+        "limit": 3,
+        "remaining": 3,
+        "escalated": False,
+        "exhausted": False,
+    }
+
+    zero_result = check_action_budgets(
+        "send_invoice",
+        {},
+        run_id="run_1",
+        budgets={
+            "action_types": {"send_invoice": {"max_attempts": 2}},
+            "dependency_budgets": {"ext:billing": 0},
+        },
+        recovery_ledger=None,
+        dependency="ext:billing",
+    )
+    assert zero_result is not None
+    assert zero_result["exhausted"] is True
+    zero_dep = [c for c in zero_result["checks"] if c["budget_type"] == "dependency"][0]
+    assert zero_dep["exhausted"] is True
