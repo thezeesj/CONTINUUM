@@ -424,3 +424,58 @@ def test_parse_refusal_target_rejects_invalid_refusal_files(tmp_path: Path) -> N
     )
     with pytest.raises(ValueError, match="unsupported edit_type"):
         parse_refusal_target(refusal_file=bad_type)
+
+
+def test_parse_refusal_target_branches_and_validation(tmp_path: Path) -> None:
+    assert parse_refusal_target() is None
+
+    direct = parse_refusal_target(edit_type="restore", anchor=3)
+    assert direct is not None
+    assert direct.edit_type == "restore"
+    assert direct.anchor_sequence == 3
+    assert direct.candidate_sequence is None
+    assert direct.rationale is None
+
+    with pytest.raises(ValueError, match="--anchor requires --refusal or --refusal-file"):
+        parse_refusal_target(anchor=5)
+
+    with pytest.raises(ValueError, match="anchor sequence must be >= 0"):
+        parse_refusal_target(edit_type="fork", anchor=-1)
+
+    non_mapping = tmp_path / "non_mapping.json"
+    non_mapping.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="refusal JSON must be an object"):
+        parse_refusal_target(refusal_file=non_mapping)
+
+    no_rationale = tmp_path / "no_rationale.json"
+    no_rationale.write_text(json.dumps({"unrelated": 1}), encoding="utf-8")
+    with pytest.raises(ValueError, match="refusal JSON contains no rationale object"):
+        parse_refusal_target(refusal_file=no_rationale)
+
+    bad_type = tmp_path / "bad_type.json"
+    bad_type.write_text(
+        json.dumps({"rationale": {"edit_type": "invalid", "anchor_sequence": 2}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unsupported edit_type"):
+        parse_refusal_target(refusal_file=bad_type)
+
+    nested = tmp_path / "nested_rationale.json"
+    nested.write_text(
+        json.dumps(
+            {
+                "edit_type": "merge",
+                "rationale": {
+                    "anchor_sequence": 7,
+                    "candidate_sequence": 12,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = parse_refusal_target(refusal_file=nested)
+    assert parsed is not None
+    assert parsed.edit_type == "merge"
+    assert parsed.anchor_sequence == 7
+    assert parsed.candidate_sequence == 12
+    assert parsed.rationale == {"anchor_sequence": 7, "candidate_sequence": 12}
