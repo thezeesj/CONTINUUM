@@ -248,9 +248,9 @@ full provenance-mapping coverage; self-certification regression (validator-level
 
 - `CanonicalProvenance` is a normalized surface, not a replacement; `EXPIRED`
   merges into `STALE` (original retained in source enum).
-- Contract `evidence` is drawn from the validator's per-component details only;
-  it does not yet fold in uncertain-side-effect provenance from the action ledger
-  (Phase 5) or the environment diff summary.
+- Contract `evidence` originally drew from the validator's per-component details
+  only; resolved in #2678 by folding in deterministic uncertain-action lines
+  from the action ledger and non-unchanged deltas from `environment_diff`.
 - The canonical mapping is not yet consumed outside tests.
 - No benchmark numbers asserted; recovery-decision-accuracy and
   unsafe-resume-rate remain unmeasured (Phase 6).

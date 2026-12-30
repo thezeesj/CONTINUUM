@@ -22,8 +22,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from continuum.environment.diff import EnvironmentDiff, ResourceChange, ResourceDelta
 from continuum.models import (
     CONTRACT_VERSION,
+    Action,
     Component,
     RecoveryContract,
     RecoverySafety,
@@ -385,6 +387,7 @@ def build_contract(
     plan: RepairPlan,
     reason: str | None = None,
     evidence: list[str] | None = None,
+    uncertain_actions: Iterable[Action] = (),
     scope: Iterable[str] | None = None,
     budget: BudgetStatus | None = None,
     budget_notes: Iterable[str] = (),
@@ -398,11 +401,12 @@ def build_contract(
     ``verified`` and ``invalidated`` are sorted so two runs over equivalent
     state produce identical contracts regardless of dictionary iteration order.
 
-    ``reason`` and ``evidence`` are threaded from information the engine and
-    validator already produced; they are never invented. ``reason`` defaults to
-    the validation report's reason when the caller supplies none, and
-    ``evidence`` defaults to the validator's per-component details (the existing
-    provenance/validation evidence), so a contract is always self-explaining.
+    ``reason`` and ``evidence`` are threaded from information the engine,
+    validator, and action ledger already produced; they are never invented.
+    ``reason`` defaults to the validation report's reason when the caller
+    supplies none, and ``evidence`` includes the validator's per-component
+    details along with any uncertain actions and non-unchanged environment
+    deltas, so a contract is always self-explaining.
 
     When ``scope`` names specific dependency resources, the contract records that
     the recovery was localized to them, so an auditor can see at a glance that
@@ -457,8 +461,7 @@ def build_contract(
 
     if reason is None:
         reason = validation.report.reason
-    if evidence is None:
-        evidence = _validation_evidence(validation.report)
+    evidence = _validation_evidence(validation.report) if evidence is None else list(evidence)
     if admissibility is not None and not admissibility.admissible:
         for d in admissibility.details:
             evidence.append(
@@ -473,8 +476,15 @@ def build_contract(
             f"projection stopped at sequence {state.unprojectable_at_sequence} "
             f"({state.unprojectable_event_type}): {state.unprojectable_reason}",
         ]
-    if scope is not None:
-        named = sorted(set(scope))
+    scope_set: frozenset[str] | None = frozenset(scope) if scope is not None else None
+    uncertain_lines = _uncertain_action_evidence(uncertain_actions)
+    if uncertain_lines:
+        evidence = [*evidence, *uncertain_lines]
+    env_diff_lines = _environment_diff_evidence(validation.environment_diff, scope=scope_set)
+    if env_diff_lines:
+        evidence = [*evidence, *env_diff_lines]
+    if scope_set is not None:
+        named = sorted(scope_set)
         if named:
             evidence = [
                 *evidence,
@@ -517,6 +527,335 @@ def _validation_evidence(report: StateValidationResult) -> list[str]:
     nothing here is fabricated. Sorted so the contract stays deterministic.
     """
     return sorted(f"{_namespaced(e)}: {e.detail}" for e in report.statuses if e.detail)
+
+
+_MAX_EVIDENCE_VALUE_LEN = 128
+_MAX_EVIDENCE_DETAIL_LEN = 200
+_SECRET_SINGLE_WORDS: frozenset[str] = frozenset(
+    {
+        "apikey",
+        "apikeys",
+        "credential",
+        "credentials",
+        "passwd",
+        "password",
+        "passwords",
+        "secret",
+        "secrets",
+        "token",
+        "tokens",
+    }
+)
+_SECRET_WORD_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("api", "key"),
+        ("api", "keys"),
+        ("auth", "key"),
+        ("auth", "keys"),
+        ("private", "key"),
+        ("private", "keys"),
+    }
+)
+_BIDI_CONTROLS: frozenset[int] = frozenset(
+    {
+        0x061C,
+        0x200E,
+        0x200F,
+        0x202A,
+        0x202B,
+        0x202C,
+        0x202D,
+        0x202E,
+        0x2066,
+        0x2067,
+        0x2068,
+        0x2069,
+    }
+)
+_EDGE_WRAP_CHARS = "\"'()[]{}<>,;"
+_SECRET_PREFIXES = (
+    ("sk_live_", 14),
+    ("sk_test_", 14),
+    ("pk_live_", 14),
+    ("pk_test_", 14),
+    ("sk-", 13),
+    ("ghp_", 14),
+    ("gho_", 14),
+    ("ghu_", 14),
+    ("ghs_", 14),
+    ("ghr_", 14),
+    ("github_pat_", 21),
+)
+
+
+def _name_words(name: str) -> list[str]:
+    """Split an identifier into lowercase ASCII alphanumeric words in O(n) time."""
+    words: list[str] = []
+    current: list[str] = []
+    for ch in name.lower():
+        if ch.isascii() and ch.isalnum():
+            current.append(ch)
+        elif current:
+            words.append("".join(current))
+            current = []
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _is_secret_name(name: str) -> bool:
+    """Whether a resource or key name refers to a credential (singular or plural)."""
+    words = _name_words(name)
+    if any(word in _SECRET_SINGLE_WORDS for word in words):
+        return True
+    return any((words[i], words[i + 1]) in _SECRET_WORD_PAIRS for i in range(len(words) - 1))
+
+
+def _is_base64url_or_dot(text: str) -> bool:
+    return all(ch.isascii() and (ch.isalnum() or ch in "_-.") for ch in text)
+
+
+def _is_secret_token(raw: str) -> bool:
+    """Whether a single non-whitespace token matches a recognizable credential format."""
+    if not raw:
+        return False
+    lower = raw.lower()
+    for prefix, min_len in _SECRET_PREFIXES:
+        if lower.startswith(prefix) and len(raw) >= min_len:
+            return True
+    if raw.startswith("AKIA") and len(raw) == 20 and raw.isascii() and raw.isalnum():
+        return True
+    return raw.startswith("eyJ") and len(raw) >= 9 and _is_base64url_or_dot(raw)
+
+
+def _scrub_url_userinfo(token: str) -> str:
+    """Redact the password portion of scheme://user:pass@host without regex backtracking."""
+    scheme_idx = token.find("://")
+    if scheme_idx < 0:
+        return token
+    auth_start = scheme_idx + 3
+    slash_idx = token.find("/", auth_start)
+    authority_end = slash_idx if slash_idx >= 0 else len(token)
+    at_idx = token.rfind("@", auth_start, authority_end)
+    if at_idx < 0:
+        return token
+    colon_idx = token.find(":", auth_start, at_idx)
+    if colon_idx < 0 or colon_idx == auth_start:
+        return token
+    return f"{token[: colon_idx + 1]}[redacted]{token[at_idx:]}"
+
+
+def _split_edge_punctuation(token: str) -> tuple[str, str, str]:
+    start = 0
+    end = len(token)
+    while start < end and token[start] in _EDGE_WRAP_CHARS:
+        start += 1
+    while end > start and token[end - 1] in _EDGE_WRAP_CHARS:
+        end -= 1
+    return token[:start], token[start:end], token[end:]
+
+
+def _scrub_single_token(token: str) -> tuple[str, bool]:
+    """Scrub one non-whitespace token and report whether the next token must be redacted."""
+    prefix, core, suffix = _split_edge_punctuation(token)
+    if not core:
+        return token, False
+
+    lower_core = core.lower()
+    if lower_core in ("bearer", "basic"):
+        return token, True
+
+    if (core.endswith(":") or core.endswith("=")) and _is_secret_name(core[:-1]):
+        return token, True
+
+    if "://" in core and "@" in core:
+        return f"{prefix}{_scrub_url_userinfo(core)}{suffix}", False
+
+    for sep in ("=", ":"):
+        sep_idx = core.find(sep)
+        if sep_idx > 0 and _is_secret_name(core[:sep_idx]):
+            return f"{prefix}{core[: sep_idx + 1]}[redacted]{suffix}", False
+
+    if _is_secret_token(core):
+        return f"{prefix}[redacted]{suffix}", False
+
+    return token, False
+
+
+def _scrub_inline_secrets(text: str) -> str:
+    """Replace recognizable inline credentials in strict O(n) time without regex."""
+    out: list[str] = []
+    redact_next = False
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i].isspace():
+            start = i
+            while i < n and text[i].isspace():
+                i += 1
+            out.append(text[start:i])
+            continue
+
+        start = i
+        while i < n and not text[i].isspace():
+            i += 1
+        token = text[start:i]
+        if redact_next:
+            prefix, _, suffix = _split_edge_punctuation(token)
+            out.append(f"{prefix}[redacted]{suffix}")
+            redact_next = False
+            continue
+
+        scrubbed, redact_next = _scrub_single_token(token)
+        out.append(scrubbed)
+    return "".join(out)
+
+
+def _escape_control_chars(text: str) -> str:
+    """Escape line breaks, C0/C1 controls, bidi controls, and lone surrogates."""
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\x{code:02x}")
+        elif (
+            0x80 <= code <= 0x9F
+            or code in (0x2028, 0x2029)
+            or code in _BIDI_CONTROLS
+            or 0xD800 <= code <= 0xDFFF
+        ):
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _sanitize_evidence_token(value: str, *, max_len: int = _MAX_EVIDENCE_VALUE_LEN) -> str:
+    """Redact recognizable credentials, keep text single-line, and bound length."""
+    cleaned = _escape_control_chars(_scrub_inline_secrets(value))
+    if len(cleaned) > max_len:
+        return f"{cleaned[:max_len]}..."
+    return cleaned
+
+
+def _format_env_value(resource: str, value: str) -> str:
+    """Format an environment version or checksum safely for sealed evidence.
+
+    Resource names or values matching credential patterns are replaced with a
+    fixed redaction marker so neither raw secrets nor offline-guessable
+    digests enter sealed contract terms.
+    """
+    _, core, _ = _split_edge_punctuation(value.strip())
+    if _is_secret_name(resource) or _is_secret_token(core):
+        return "[redacted]"
+    return _sanitize_evidence_token(value, max_len=_MAX_EVIDENCE_VALUE_LEN)
+
+
+def _format_env_detail(resource: str, detail: str) -> str:
+    """Sanitize and bound an environment delta detail string."""
+    if _is_secret_name(resource):
+        return "[redacted]"
+    return _sanitize_evidence_token(detail, max_len=_MAX_EVIDENCE_DETAIL_LEN)
+
+
+def _format_uncertain_action(action: Action) -> str:
+    """Format one uncertain action for contract evidence without raw payloads.
+
+    Raw ``arguments`` and ``result`` payloads are deliberately excluded so
+    secrets and large objects never enter sealed contract terms (issue #2678).
+    """
+    parts = [
+        f"uncertain action: {_sanitize_evidence_token(action.action_id)}",
+        f"type={_sanitize_evidence_token(action.action_type)}",
+        f"status={action.status.value}",
+    ]
+    if action.dep_scope:
+        parts.append(f"dep_scope={_sanitize_evidence_token(action.dep_scope)}")
+    if action.external_id:
+        parts.append(f"external_id={_sanitize_evidence_token(action.external_id)}")
+    return " ".join(parts)
+
+
+def _uncertain_action_evidence(uncertain_actions: Iterable[Action]) -> list[str]:
+    """Deterministic evidence lines for uncertain side effects (issue #2678)."""
+    ordered = sorted(
+        uncertain_actions,
+        key=lambda a: (
+            a.action_id,
+            a.action_type,
+            a.status.value,
+            a.dep_scope or "",
+            a.external_id or "",
+        ),
+    )
+    return [_format_uncertain_action(action) for action in ordered]
+
+
+def _format_environment_delta(delta: ResourceDelta) -> str:
+    """Format one non-unchanged environment delta for contract evidence."""
+    resource = _sanitize_evidence_token(delta.resource)
+    kind = delta.change.value
+    before = _format_env_value(delta.resource, delta.before) if delta.before is not None else None
+    after = _format_env_value(delta.resource, delta.after) if delta.after is not None else None
+    if delta.change is ResourceChange.CHANGED:
+        if before is not None and after is not None:
+            return f"environment diff: {resource} {kind} ({before} -> {after})"
+        if before is not None:
+            return f"environment diff: {resource} {kind} (was {before})"
+        if after is not None:
+            return f"environment diff: {resource} {kind} (now {after})"
+        return f"environment diff: {resource} {kind}"
+    if delta.change is ResourceChange.REMOVED:
+        if before is not None:
+            return f"environment diff: {resource} {kind} (was {before})"
+        return f"environment diff: {resource} {kind}"
+    if delta.change is ResourceChange.ADDED:
+        if after is not None:
+            return f"environment diff: {resource} {kind} ({after})"
+        return f"environment diff: {resource} {kind}"
+
+    # ResourceChange.UNKNOWN
+    details: list[str] = []
+    if before is not None and after is not None:
+        details.append(f"{before} -> {after}")
+    elif before is not None:
+        details.append(f"was {before}")
+    elif after is not None:
+        details.append(f"now {after}")
+    if delta.detail:
+        details.append(_format_env_detail(delta.resource, delta.detail))
+    if details:
+        return f"environment diff: {resource} {kind} ({'; '.join(details)})"
+    return f"environment diff: {resource} {kind}"
+
+
+def _environment_diff_evidence(
+    environment_diff: EnvironmentDiff,
+    *,
+    scope: frozenset[str] | None = None,
+) -> list[str]:
+    """Deterministic evidence lines for non-unchanged environment deltas (issue #2678).
+
+    When ``scope`` is provided, only deltas for resources inside that scope are
+    included so localized recovery contracts do not cite out-of-scope drift.
+    """
+    interesting = [
+        delta
+        for delta in environment_diff.deltas
+        if delta.change is not ResourceChange.UNCHANGED
+        and (scope is None or delta.resource in scope)
+    ]
+    ordered = sorted(
+        interesting,
+        key=lambda d: (d.resource, d.change.value, d.before or "", d.after or "", d.detail),
+    )
+    return [_format_environment_delta(delta) for delta in ordered]
 
 
 def render_contract(contract: RecoveryContract) -> str:

@@ -14,7 +14,7 @@ This document scopes what CONTINUUM protects against, what it detects, and what 
   Every `RecoveryContract` is sealed with `integrity_hash = stable_hash(payload)` via `seal_contract`. `verify_contract` recomputes the hash and rejects a forged digest, reason, or evidence. Tested in `tests/test_contract_forgery.py:1`. No API seals without hashing.
 
 - **Spoofed evidence**  
-  Contract evidence is derived from the validator report via `_validation_evidence` in `src/continuum/recovery/contract.py:131`. Supplying external evidence does not inject into the sealed terms unless the caller explicitly overrides the field, and an empty evidence contract still seals but carries less evidence. Tested in `tests/test_evidence_injection.py:1`.
+  Contract evidence is derived from the validator report (`_validation_evidence`), scope-filtered uncertain actions (`_uncertain_action_evidence`, omitting raw `arguments` and `result` payloads), and scope-filtered non-unchanged environment deltas (`_environment_diff_evidence`, escaping C0/C1/bidi controls and lone surrogates, bounding length, and replacing recognizable credentials with a fixed `[redacted]` marker) in `src/continuum/recovery/contract.py`. Supplying external evidence does not inject into the sealed terms unless the caller explicitly overrides the field, and an empty evidence contract still seals but carries less evidence. Tested in `tests/test_evidence_injection.py:1` and `tests/test_contract_evidence.py:1`.
 
 - **Duplicate side effects**  
   `ActionLedger` with stable idempotency keys and drift recognition prevents duplicate external effects. See `src/continuum/actions/ledger.py:1` and `tests/test_adapter_result_fuzz.py:1`.

@@ -291,6 +291,12 @@ class RecoveryEngine:
         ``scope``: a domain rule that knows a decision is unauthorized is not
         made wrong by the caller asking about one dependency.
         """
+        # Materialize one-shot scope iterators once so validation, uncertain
+        # action filtering, budget resolution, and contract building all see
+        # the same scope.
+        if scope is not None:
+            scope = tuple(scope)
+
         # Degrade, not raise (issue #383): the engine's whole job is to answer
         # "where does this run stand", and a poisoned log is precisely the run
         # that needs an answer. An unprojectable tail yields the last-good
@@ -818,6 +824,7 @@ class RecoveryEngine:
             validation=validation,
             plan=plan,
             reason=reason,
+            uncertain_actions=uncertain,
             scope=scope,
             budget=self._budget_for(
                 run_id, scope, plan, ledger=active_ledger, dependency_budgets=active_budgets

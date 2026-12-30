@@ -483,7 +483,9 @@ otherwise trust, otherwise who.
 ### 12.4 RecoveryContract additions
 
 - `evidence: list[str]` (default `[]`): the validator's per-component details
-  (e.g. `"external_dependency:dataset: v3 -> v4"`), sorted and never invented.
+  (e.g. `"external_dependency:dataset: v3 -> v4"`), plus deterministic lines for
+  scope-filtered uncertain actions from the action ledger and non-unchanged
+  environment diff deltas (issue #2678), sorted and never invented.
 - `reason: str` (default `""`): the recovery rationale (e.g. `"2 component(s)
   need repair before continuing"`), or `validation.report.reason` as a fallback.
 
@@ -532,10 +534,11 @@ for the legacy verification path, so backward compatibility holds.
   necessarily merges `StateStatus.EXPIRED` into `STALE`; the original
   `StateStatus.EXPIRED` is preserved in the source enum, so the distinction is
   not destroyed, only surfaced-away.
-- `evidence` on the contract is drawn from the validator's per-component details
-  only. It does not yet fold in uncertain-side-effect provenance from the action
-  ledger (a Phase 5 concern) or the environment diff summary; those remain
-  available on `decision.uncertain_actions` / `decision.environment_diff`.
+- `evidence` on the contract originally drew from the validator's per-component
+  details only. Resolved in issue #2678: `build_contract` now folds in
+  deterministic lines for scope-filtered uncertain actions from the action
+  ledger (without raw `arguments` or `result` payloads) and non-unchanged
+  deltas from `validation.environment_diff`.
 - The canonical mapping is not yet consumed anywhere except tests. Phase 2+ may
   reference it, but no caller was changed in Phase 1.
 - No benchmark numbers are asserted; recovery-decision-accuracy and
