@@ -972,3 +972,63 @@ def test_load_reconcilers_rejects_unhashable_type_and_invalid_utf8(tmp_path: Pat
     bad_utf8.write_bytes(b"\xff\xfe")
     with pytest.raises(ReconcilerConfigError, match="not valid JSON"):
         load_reconcilers(bad_utf8)
+
+
+def test_probe_authority_verdict_timeout_oserror_nonzero_unknown_and_null(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover timeout, OSError, non-zero exit, unknown output, and null verdict arms."""
+    spec = {"command": "fake-probe", "timeout": 1.5}
+    payload = {"authority_id": "auth-1"}
+
+    def raise_timeout(*args: object, **kwargs: object) -> object:
+        raise reconcilers.subprocess.TimeoutExpired(  # nosec  # nosemgrep
+            cmd="fake-probe", timeout=1.5
+        )
+
+    monkeypatch.setattr(reconcilers.subprocess, "run", raise_timeout)
+    verdict, detail = probe_authority_verdict(spec, payload)
+    assert verdict == "error"
+    assert "timed out after 1.5s" in detail
+
+    def raise_oserror(*args: object, **kwargs: object) -> object:
+        raise OSError("no such file")
+
+    monkeypatch.setattr(reconcilers.subprocess, "run", raise_oserror)
+    verdict, detail = probe_authority_verdict(spec, payload)
+    assert verdict == "error"
+    assert "failed to run: no such file" in detail
+
+    class _Proc:
+        def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    monkeypatch.setattr(reconcilers.subprocess, "run", lambda *a, **kw: _Proc(2, stderr="boom"))
+    verdict, detail = probe_authority_verdict(spec, payload)
+    assert verdict == "error"
+    assert detail == "authority probe exited 2: boom"
+
+    monkeypatch.setattr(
+        reconcilers.subprocess, "run", lambda *a, **kw: _Proc(0, stdout="gibberish")
+    )
+    verdict, detail = probe_authority_verdict(spec, payload)
+    assert verdict is None
+    assert "could not determine validity from output 'gibberish'" in detail
+
+    monkeypatch.setattr(reconcilers, "_parse_authority_verdict", lambda _: None)
+    monkeypatch.setattr(reconcilers.subprocess, "run", lambda *a, **kw: _Proc(0, stdout="unknown"))
+    verdict, detail = probe_authority_verdict(spec, payload)
+    assert verdict is None
+    assert detail == "authority probe returned unknown"
+    monkeypatch.undo()
+
+    monkeypatch.setattr(
+        reconcilers.subprocess,
+        "run",
+        lambda *a, **kw: _Proc(0, stdout='{"valid": true}', stderr="ok"),
+    )
+    verdict, detail = probe_authority_verdict(spec, payload)
+    assert verdict is True
+    assert detail == "ok"
