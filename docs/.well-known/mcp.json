@@ -1,0 +1,12 @@
+{
+  "name": "continuum",
+  "title": "CONTINUUM",
+  "description": "Verifiable semantic recovery for long-running AI agents. Deny-by-default MCP server.",
+  "websiteUrl": "https://continuum-nu-six.vercel.app/",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://continuum-nu-six.vercel.app/api/v1/mcp.php"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# CONTINUUM
+
+> Framework-agnostic semantic recovery layer for long-running AI agents: semantic checkpoints, an idempotent action ledger that refuses duplicate side effects, and a hash-chained event log, exposed as a deny-by-default MCP server (20 MCP tools) and a CLI. Python 3.11+.
+
+## Docs
+- [Architecture](https://continuum-nu-six.vercel.app/architecture.html)
+- [Guides](https://continuum-nu-six.vercel.app/guides/README.md)
+- [Concepts](https://continuum-nu-six.vercel.app/concepts/README.md)
+- [API](https://continuum-nu-six.vercel.app/api/README.md)
+- [CLI](https://continuum-nu-six.vercel.app/api/cli.md)
+- [Glossary](https://continuum-nu-six.vercel.app/GLOSSARY.md)
+
+## MCP
+- Hosted endpoint: https://continuum-nu-six.vercel.app/api/v1/mcp.php (authentication required)
+
+## Source
+- [GitHub](https://github.com/Under-Research-Labs/CONTINUUM)
