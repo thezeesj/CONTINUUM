@@ -5207,6 +5207,204 @@ def cmd_reconcile_auto(args: argparse.Namespace, storage: Storage, out: Any, err
     return ExitCode.OK if remaining <= 0 else ExitCode.REQUIRES_HUMAN
 
 
+def _audit_recovery_ledger(
+    args: argparse.Namespace,
+    storage: Storage,
+    live_state: object | None,
+) -> tuple[dict[str, Any], list[str], bool]:
+    """Read-only audit of the recovery ledger for ``args.run_id`` (issue #2677).
+
+    Returns ``(ledger_payload, human_lines, failed)``.
+    """
+    from continuum.recovery.contract import verify_contract
+    from continuum.recovery.ledger import FileLedgerBackend, LedgerEntryKind, RecoveryLedger
+
+    explicit_dir = getattr(args, "ledger_dir", None) or os.environ.get("CONTINUUM_LEDGER_DIR")
+    ledger_instance: RecoveryLedger | None = None
+    entries: list[Any] = []
+
+    if explicit_dir:
+        explicit_path = Path(str(explicit_dir))
+        if not explicit_path.is_dir():
+            msg = f"recovery ledger directory is missing or not a directory: {explicit_dir}"
+            return (
+                {
+                    "found": True,
+                    "status": "failed",
+                    "entries": 0,
+                    "chain_ok": False,
+                    "trusted_through_index": 0,
+                    "contracts_checked": 0,
+                    "invalid_contracts": [],
+                    "comparable": False,
+                    "drift": False,
+                    "details": [msg],
+                },
+                [f"[!!] {msg}"],
+                True,
+            )
+        try:
+            backend = FileLedgerBackend(str(explicit_path))
+            ledger_instance = RecoveryLedger(backend)
+            entries = ledger_instance.entries(args.run_id)
+        except Exception as exc:
+            msg = f"recovery ledger unreadable: {exc}"
+            return (
+                {
+                    "found": True,
+                    "status": "failed",
+                    "entries": 0,
+                    "chain_ok": False,
+                    "trusted_through_index": 0,
+                    "contracts_checked": 0,
+                    "invalid_contracts": [],
+                    "comparable": False,
+                    "drift": False,
+                    "details": [msg],
+                },
+                [f"[!!] {msg}"],
+                True,
+            )
+    else:
+        candidates: list[Path] = []
+        if getattr(args, "config", None):
+            cfg_parent = Path(args.config).resolve().parent
+            candidates.extend([cfg_parent / "ledger", cfg_parent])
+        candidates.extend([Path(".continuum/ledger"), Path(".continuum")])
+        if hasattr(storage, "storage_dir"):
+            candidates.extend([storage.storage_dir / "ledger", storage.storage_dir])
+        seen: set[Path] = set()
+        for cand in candidates:
+            try:
+                resolved = cand.resolve()
+            except Exception:
+                resolved = cand
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            if not cand.is_dir():
+                continue
+            backend = FileLedgerBackend(str(cand))
+            try:
+                loaded = backend.load(args.run_id)
+            except Exception as exc:
+                msg = f"recovery ledger unreadable at {cand}: {exc}"
+                return (
+                    {
+                        "found": True,
+                        "status": "failed",
+                        "entries": 0,
+                        "chain_ok": False,
+                        "trusted_through_index": 0,
+                        "contracts_checked": 0,
+                        "invalid_contracts": [],
+                        "comparable": False,
+                        "drift": False,
+                        "details": [msg],
+                    },
+                    [f"[!!] {msg}"],
+                    True,
+                )
+            if loaded:
+                ledger_instance = RecoveryLedger(backend)
+                entries = loaded
+                break
+
+    if not entries or ledger_instance is None:
+        return (
+            {
+                "found": False,
+                "status": "not_found",
+                "entries": 0,
+                "chain_ok": True,
+                "trusted_through_index": 0,
+                "contracts_checked": 0,
+                "invalid_contracts": [],
+                "comparable": False,
+                "drift": False,
+                "details": ["no recovery ledger found"],
+            },
+            ["[ok] recovery ledger: none found"],
+            False,
+        )
+
+    details: list[str] = []
+    chain_ok, trusted_through_index = ledger_instance.verify(args.run_id)
+    if not chain_ok:
+        details.append(f"ledger chain broken at index {trusted_through_index}")
+
+    contracts_checked = 0
+    invalid_contracts: list[int] = []
+    for idx, entry in enumerate(entries):
+        if entry.contract is not None:
+            contracts_checked += 1
+            if not verify_contract(entry.contract):
+                invalid_contracts.append(idx)
+                details.append(f"embedded contract at index {idx} has invalid or missing seal")
+
+    versions = [
+        e.contract.checkpoint_version
+        for e in entries
+        if e.kind == LedgerEntryKind.DECISION.value and e.contract is not None
+    ]
+    comparable = bool(versions)
+    drift = False
+    if not comparable:
+        details.append("no ledger decision to reconcile against")
+    else:
+        reconcile_report = ledger_instance.reconcile(args.run_id, live_state)
+        for d in reconcile_report.details:
+            if d not in details:
+                details.append(d)
+        # A missing live state is treated as drift so a decision cannot pass
+        # verification without a checkpoint to compare against.
+        watermark = max(versions)
+        state_version = getattr(live_state, "version", None)
+        if state_version is None or state_version < watermark:
+            drift = True
+
+    failed = (not chain_ok) or bool(invalid_contracts) or drift
+    if failed:
+        status = "failed"
+    elif not comparable:
+        status = "not_comparable"
+    else:
+        status = "ok"
+
+    lines: list[str] = []
+    if failed:
+        lines.append(
+            f"[!!] recovery ledger: {status} ({len(entries)} entries, "
+            f"{contracts_checked} contract(s) checked)"
+        )
+        for d in details:
+            lines.append(f"  {d}")
+    elif not comparable:
+        lines.append(f"[ok] recovery ledger: not_comparable ({len(entries)} entries, no decisions)")
+    else:
+        lines.append(
+            f"[ok] recovery ledger: ok ({len(entries)} entries, "
+            f"{contracts_checked} contract(s) verified)"
+        )
+
+    return (
+        {
+            "found": True,
+            "status": status,
+            "entries": len(entries),
+            "chain_ok": chain_ok,
+            "trusted_through_index": trusted_through_index,
+            "contracts_checked": contracts_checked,
+            "invalid_contracts": invalid_contracts,
+            "comparable": comparable,
+            "drift": drift,
+            "details": details,
+        },
+        lines,
+        failed,
+    )
+
+
 def cmd_verify(args: argparse.Namespace, storage: Storage, out: Any, err: Any) -> int:
     """Re-audit the event chain for tampering."""
     # A run that does not exist has an empty, trivially valid chain. Reporting
@@ -5319,11 +5517,22 @@ def cmd_verify(args: argparse.Namespace, storage: Storage, out: Any, err: Any) -
     elif report.ok:
         payload["projectable"] = True
 
+    live_state: object | None = None
+    if report.ok and broken is None:
+        latest_cp = getattr(storage, "latest_checkpoint", None)
+        if callable(latest_cp):
+            cp = latest_cp(args.run_id)
+            if cp is not None:
+                live_state = cp.state
+    ledger_payload, ledger_lines, ledger_failed = _audit_recovery_ledger(args, storage, live_state)
+    payload["recovery_ledger"] = ledger_payload
+    text = text + "\n" + "\n".join(ledger_lines)
+
     _emit(payload, text, as_json=args.json, stream=out, palette=getattr(args, "_palette", None))
     # Non-zero for either failure, so `continuum verify "$RUN" && ./resume.sh`
     # short-circuits. exitcodes.py states the rule: only a verified, usable run
     # exits 0, and a run that cannot be projected is not usable.
-    return ExitCode.OK if report.ok and broken is None else ExitCode.CORRUPTED
+    return ExitCode.OK if report.ok and broken is None and not ledger_failed else ExitCode.CORRUPTED
 
 
 def cmd_actions(args: argparse.Namespace, storage: Storage, out: Any, err: Any) -> int:
@@ -7170,6 +7379,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--deep",
         action="store_true",
         help="verify all referenced external blobs exist on disk with matching checksums (issue #1419).",
+    )
+    verify.add_argument(
+        "--ledger-dir",
+        default=None,
+        help="recovery ledger directory to audit alongside the event chain.",
     )
 
     forget = add(
