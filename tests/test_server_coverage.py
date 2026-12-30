@@ -4,11 +4,15 @@ and the ``_append_projectable`` retry arms in the MCP server (issue #2383).
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import sys
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -16,7 +20,12 @@ from continuum.checkpoint import CheckpointManager
 from continuum.events import EventType
 from continuum.mcp import server as mcp_server
 from continuum.mcp.authz import CONFIRM_ENV_VAR, AuthorizationPolicy
-from continuum.mcp.server import ContinuumMCP, _append_projectable, build_server
+from continuum.mcp.server import (
+    ContinuumMCP,
+    _append_projectable,
+    _ClientNameObserver,
+    build_server,
+)
 from continuum.serve.server import MAX_SIDECAR_BODY_BYTES, SidecarHTTP, SidecarServer
 from continuum.storage import ConcurrentWriteError, SQLiteStorage
 from tests.mcp_helpers import fake_context as _ctx
@@ -734,3 +743,53 @@ async def test_amend_refuses_an_unknown_operation(
         )
 
     assert "kwargs" not in amend_engine
+
+
+def test_client_name_observer_records_on_initialize(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "test.db")
+    observer = _ClientNameObserver(db_path)
+    ctx = SimpleNamespace(
+        method="initialize",
+        params=SimpleNamespace(clientInfo=SimpleNamespace(name="claude-code")),
+    )
+    call_next = AsyncMock(return_value="ok")
+
+    with (
+        patch("continuum.mcp.server.declared_client_name", return_value="claude-code"),
+        patch("continuum.mcp.server.record_observed_client") as mock_record,
+    ):
+        result = asyncio.run(observer(ctx, call_next))
+
+    assert result == "ok"
+    call_next.assert_awaited_once_with(ctx)
+    mock_record.assert_called_once_with(db_path, "claude-code")
+
+
+def test_client_name_observer_fallbacks_to_empty_string_when_name_missing(
+    tmp_path: Path,
+) -> None:
+    db_path = str(tmp_path / "test.db")
+    observer = _ClientNameObserver(db_path)
+    ctx = SimpleNamespace(method="initialize", params=None)
+    call_next = AsyncMock(return_value="ok")
+
+    with patch("continuum.mcp.server.record_observed_client") as mock_record:
+        result = asyncio.run(observer(ctx, call_next))
+
+    assert result == "ok"
+    call_next.assert_awaited_once_with(ctx)
+    mock_record.assert_called_once_with(db_path, "")
+
+
+def test_client_name_observer_skips_non_initialize_methods(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "test.db")
+    observer = _ClientNameObserver(db_path)
+    ctx = SimpleNamespace(method="tools/call", params=None)
+    call_next = AsyncMock(return_value="next-result")
+
+    with patch("continuum.mcp.server.record_observed_client") as mock_record:
+        result = asyncio.run(observer(ctx, call_next))
+
+    assert result == "next-result"
+    call_next.assert_awaited_once_with(ctx)
+    mock_record.assert_not_called()
