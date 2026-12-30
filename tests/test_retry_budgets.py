@@ -28,6 +28,7 @@ from continuum.budgets import (
     _StagedAttributes,
     attempts_by_key,
     attempts_for_type,
+    ensure_authorization_entry,
     evaluate_budget,
     get_remaining,
     increment,
@@ -1718,8 +1719,6 @@ def test_cli_budget_table_text_formatting_with_auth_and_dep_budgets(
 
 
 def test_dependency_budgets_validation_refusals_and_resolution(tmp_path: Path) -> None:
-    from continuum.budgets import ensure_authorization_entry
-
     non_dict = tmp_path / "non_dict_deps.json"
     non_dict.write_text(json.dumps({DEPENDENCY_BUDGETS_KEY: ["bad"]}), encoding="utf-8")
     with pytest.raises(
@@ -1778,3 +1777,31 @@ def test_dependency_budgets_validation_refusals_and_resolution(tmp_path: Path) -
     assert msg_exhausted == (
         "'send' / 'auth_1' exhausted its authorization-bound budget (2 of 2 attempts used)"
     )
+
+
+def test_ensure_authorization_entry_validates_schema_and_creates_missing_entry() -> None:
+    """ensure_authorization_entry rejects non-dict sections and initializes missing entries (#2145)."""
+    with pytest.raises(BudgetConfigError, match="'authorization_bound' must be an object"):
+        ensure_authorization_entry({"authorization_bound": ["bad"]}, "send_email", "auth_1")
+
+    with pytest.raises(
+        BudgetConfigError,
+        match="authorization-bound entries for 'send_email' must be an object",
+    ):
+        ensure_authorization_entry(
+            {"authorization_bound": {"send_email": "bad"}},
+            "send_email",
+            "auth_1",
+        )
+
+    raw: dict[str, Any] = {
+        "default_max_attempts": 4,
+    }
+    created = ensure_authorization_entry(raw, "send_email", "auth_1")
+    assert created == {"counter": 0, "max_attempts": 4}
+    assert raw["authorization_bound"]["send_email"]["auth_1"] is created
+
+    created["counter"] = 2
+    existing = ensure_authorization_entry(raw, "send_email", "auth_1")
+    assert existing is created
+    assert existing["counter"] == 2
