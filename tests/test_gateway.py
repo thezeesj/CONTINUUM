@@ -29,6 +29,7 @@ from continuum.gateway import (
     GatewayConfigError,
     GatewayServer,
     Route,
+    _resolve_upstream_path,
     load_gateway_config,
     load_gateway_tenant,
     match_route,
@@ -4221,3 +4222,50 @@ def test_load_gateway_config_accepts_tenant_spelled_without_id(tmp_path: Path) -
     routes = load_gateway_config(good_cfg)
     assert len(routes) == 1
     assert routes[0].key_template == "memory:{store_id}:{tenant}:{namespace}:{record_key}"
+
+
+def _make_route(upstream_url: str | None = None) -> Route:
+    return Route(
+        host="api.example.com",
+        methods=("GET",),
+        prefix="/v1/items",
+        action_type="read_item",
+        key_template="item:{id}",
+        upstream_url=upstream_url,
+    )
+
+
+def test_resolve_upstream_path_returns_request_path_when_no_upstream_url() -> None:
+    route = _make_route(upstream_url=None)
+    assert _resolve_upstream_path(route, "/v1/items?limit=10", {}) == "/v1/items?limit=10"
+
+
+def test_resolve_upstream_path_formats_template_and_preserves_query() -> None:
+    route = _make_route(upstream_url="https://upstream.internal/api/{tenant}/items/{id}")
+    assert (
+        _resolve_upstream_path(route, "/v1/items/42?expand=true", {"tenant": "acme", "id": "42"})
+        == "/api/acme/items/42?expand=true"
+    )
+
+
+def test_resolve_upstream_path_falls_back_to_request_path_on_missing_param() -> None:
+    route = _make_route(upstream_url="https://upstream.internal/api/{missing}/items")
+    assert (
+        _resolve_upstream_path(route, "/v1/items/42?expand=true", {"id": "42"})
+        == "/v1/items/42?expand=true"
+    )
+
+
+def test_resolve_upstream_path_root_upstream_uses_non_root_request_path() -> None:
+    route = _make_route(upstream_url="https://upstream.internal/")
+    assert _resolve_upstream_path(route, "/v1/items?a=1", {}) == "/v1/items?a=1"
+
+
+def test_resolve_upstream_path_empty_upstream_path_uses_request_path() -> None:
+    route = _make_route(upstream_url="https://upstream.internal")
+    assert _resolve_upstream_path(route, "/v1/items", {}) == "/v1/items"
+
+
+def test_resolve_upstream_path_static_upstream_path_overrides_request_path() -> None:
+    route = _make_route(upstream_url="https://upstream.internal/v2/fixed")
+    assert _resolve_upstream_path(route, "/v1/items?page=2", {}) == "/v2/fixed?page=2"
