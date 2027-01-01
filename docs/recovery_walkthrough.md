@@ -175,6 +175,17 @@ verdict enforced rather than merely reported.
 - No lost rationale: the contract carries its own reason, evidence, and a
   single next allowed action, sealed by hash.
 
+## Run leases before writing
+
+This walkthrough drives recovery directly. On a real multi-writer run, acquire the
+run lease for a stable, unique `holder_id` before appending events, writing
+checkpoints, or recording ledger decisions, and release it afterwards. Sharing
+one `holder_id` across concurrent writers makes the reentrant `ActionLedger`
+look like the same holder. Keep lease ownership in one layer when using
+`RecoveryLedger` with `InMemoryLeaseCoordinator`, as described in
+[Run leases and holder ids](CONTRIBUTING_ONBOARDING.md#run-leases-and-holder-ids).
+See [Multi-agent isolation](multi_agent_isolation.md) for the ownership model.
+
 ## Reproduce
 
 ```shell
