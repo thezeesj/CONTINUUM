@@ -292,3 +292,32 @@ def test_scan_grants_skips_a_completed_record_without_a_grant(db: str) -> None:
         store.append_event("run_1", EventType.ACTION_RECORDED, {"key": "k1", "status": "completed"})
     spent, by_key = scan_grants(events(db))
     assert spent == {} and by_key == {}
+
+
+@pytest.mark.parametrize("bad_key", [None, 7, 3.5, True, ["k1"], {"id": "k1"}])
+def test_scan_grants_ignores_non_string_keys_even_with_a_grant(db: str, bad_key: object) -> None:
+    """Every non-string key is skipped before a grant can be attached or spent."""
+    with SQLiteStorage(db) as store:
+        store.append_event(
+            "run_1",
+            EventType.ACTION_RECORDED,
+            {"key": bad_key, "grant": GRANT, "status": "completed"},
+        )
+    spent, by_key = scan_grants(events(db))
+    assert spent == {} and by_key == {}
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [EventType.ACTION_RECORDED, EventType.ACTION_RECONCILED, EventType.ACTION_COMPENSATED],
+)
+def test_scan_grants_skips_terminal_status_without_an_open_grant(
+    db: str, event_type: EventType
+) -> None:
+    """A terminal record whose key never carried an open grant spends nothing."""
+    with SQLiteStorage(db) as store:
+        store.append_event("run_1", event_type, {"key": "k1", "status": "completed"})
+        store.append_event("run_1", event_type, {"key": "k2", "status": "failed"})
+        store.append_event("run_1", event_type, {"key": "k3", "status": "compensated"})
+    spent, by_key = scan_grants(events(db))
+    assert spent == {} and by_key == {}
