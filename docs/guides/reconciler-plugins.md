@@ -140,3 +140,53 @@ class OtelSpanReconciler:
             )
         return Reconciliation(occurred=None, note="span in progress or ambiguous")
 ```
+
+## Recover a ticket after the worker exits
+
+A worker opens a ticket and exits before calling `ledger.complete`. The
+operation endpoint returns HTTP 200 for both an active write and a completed
+one. A status check alone would treat both as success.
+
+[OperationReceipt](../../examples/operation_receipt.py) checks the body
+instead. The example uses a Hexagon operation with a trusted worker that
+records the ticket UUID only after the destination confirms the write.
+The SDK is optional. The tests pass a read function and run offline.
+
+For a fresh ledger claim, use `claim.action.action_id` as the operation ID
+and `claim.action.arguments_hash` as the intent reference. Save the local
+run ID, action ID, action type, remote job ID and a new generation UUID in
+the host's private dispatch record **before** sending the request. Only the
+worker that receives a fresh grant may write. The worker records the ticket
+receipt and a separate stop ID when it finishes.
+
+After that worker stops, load the original record from the authorized
+workspace. Copy [operation_receipt.py](../../examples/operation_receipt.py)
+next to your recovery script. The wheel excludes the examples directory.
+The optional binding reads from a configured local control plane with
+`hexagon-agent-sdk` 0.3.0.
+
+Use one pending ticket per run. All recovery processes on this host must
+share the same private SQLite lease file. Set `lease_path` to its absolute
+path. Keep the lease separate from the event store.
+
+```python
+from contextlib import closing
+
+from continuum.concurrency import SQLiteLeaseCoordinator
+from operation_receipt import hexagon_receipt, settle_ticket
+
+probe = hexagon_receipt(**dispatch_record)
+with closing(SQLiteLeaseCoordinator(lease_path)) as leases:
+    report = settle_ticket(storage, probe, leases)
+```
+
+The remote read happens before the lease. Under the lease the helper
+checks the pending action again, so a late read cannot reopen a ticket
+another worker has settled. A busy lease or failed lookup stops recovery.
+Keep local settlement within the lease lifetime. For a slower or distributed
+store, the host must coordinate writers across the entire settlement.
+
+A matching applied receipt supplies the original ticket ID. A missing,
+stale or incomplete receipt leaves the action for review. The helper never
+reports non-occurrence. It refuses a batch because
+`settle_with_reconcilers` visits every pending action in the run.
