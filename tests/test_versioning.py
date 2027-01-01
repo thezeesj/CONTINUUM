@@ -144,3 +144,36 @@ def test_verify_detects_a_tampered_previous_fingerprint() -> None:
     tampered = chain._entries[1].model_copy(update={"prev_fingerprint": "deadbeef"})
     chain._entries[1] = tampered
     assert not chain.verify()
+
+
+def test_verify_rejects_sequence_gaps_and_broken_links_at_any_position() -> None:
+    """Both verify() guards fire on non-head tampering, not just the last entry."""
+    chain = VersionChain("run_1")
+    chain.commit(make_state())
+    chain.commit(make_state(progress=Progress(completed=1)))
+    chain.commit(make_state(progress=Progress(completed=2)))
+    assert chain.verify()
+
+    gap = list(chain.entries)
+    gap[1] = gap[1].model_copy(update={"version": 7})
+    broken = list(chain.entries)
+    broken[1] = broken[1].model_copy(update={"prev_fingerprint": "not-the-head"})
+    for tampered in (gap, broken):
+        candidate = VersionChain("run_1")
+        candidate._entries = list(tampered)
+        assert not candidate.verify()
+
+
+def test_canonical_state_json_omits_projection_bookkeeping() -> None:
+    """Persisted rows drop projection bookkeeping while keeping version metadata."""
+    import json
+
+    from continuum.models import PROJECTION_BOOKKEEPING
+    from continuum.state.versioning import canonical_state_json
+
+    state = make_state()
+    payload = json.loads(canonical_state_json(state))
+    assert payload["run_id"] == "run_1"
+    assert "version" in payload and "created_at" in payload
+    for key in PROJECTION_BOOKKEEPING:
+        assert key not in payload
