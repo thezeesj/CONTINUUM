@@ -635,3 +635,76 @@ def test_environment_and_action_redaction_and_length_bounds() -> None:
         "uncertain action: act_cred type=http.call status=started external_id=Bearer [redacted]"
     ]
     assert verify_contract(contract) is True
+
+
+# --- contract digest helper and evidence redaction branches (#2746) --------- #
+
+
+def test_contract_version_spec_digest_fields_exposes_the_covered_set():
+    from continuum.recovery.contract import CONTRACT_VERSIONS
+
+    for spec in CONTRACT_VERSIONS:
+        assert spec.digest_fields == spec.covered
+    assert {"evidence", "reason"}.issubset(CONTRACT_VERSIONS[-1].digest_fields)
+    assert {"evidence", "reason"}.isdisjoint(CONTRACT_VERSIONS[0].digest_fields)
+
+
+def test_is_base64url_or_dot_accepts_url_safe_alphabet_only():
+    from continuum.recovery.contract import _is_base64url_or_dot
+
+    assert _is_base64url_or_dot("eyJhbGciOiJIUzI1NiJ9.abc-def_123")
+    assert not _is_base64url_or_dot("eyJhbGci+abc/def=")
+    assert not _is_base64url_or_dot("eyJhbGci é")
+
+
+def test_is_secret_token_handles_empty_short_akia_and_jwt():
+    from continuum.recovery.contract import _is_secret_token
+
+    assert _is_secret_token("") is False
+    assert _is_secret_token("eyJ") is False
+    assert _is_secret_token("eyJhbGciOiJIUzI1NiJ9") is True
+    assert _is_secret_token("AKIA" + "IOSFODNN7EXAMPLE") is True
+    assert _is_secret_token("AKIA" + "IOSFODNN7EXAMPL") is False
+    assert _is_secret_token("AKIA" + "IOSFODNN7EXAMPL!") is False
+    assert _is_secret_token("plain_value_12345") is False
+
+
+def test_scrub_url_userinfo_early_returns_and_password_redaction():
+    from continuum.recovery.contract import _scrub_url_userinfo
+
+    assert _scrub_url_userinfo("host:5432/db") == "host:5432/db"
+    assert _scrub_url_userinfo("https://db.local/path") == "https://db.local/path"
+    assert _scrub_url_userinfo("https://@db.local/path") == "https://@db.local/path"
+    assert _scrub_url_userinfo("https://postgres@db.local/path") == "https://postgres@db.local/path"
+    assert _scrub_url_userinfo("https://:secret@db.local/path") == "https://:secret@db.local/path"
+    assert (
+        _scrub_url_userinfo("https://admin:s3cret@db.local/path")
+        == "https://admin:[redacted]@db.local/path"
+    )
+    assert _scrub_url_userinfo("postgres://u:p@db.local") == "postgres://u:[redacted]@db.local"
+
+
+def test_split_edge_punctuation_and_empty_core_return():
+    from continuum.recovery.contract import _scrub_single_token, _split_edge_punctuation
+
+    assert _split_edge_punctuation("\"'([eyJhbGciOiJIUzI1NiJ9]),;") == (
+        "\"'([",
+        "eyJhbGciOiJIUzI1NiJ9",
+        "]),;",
+    )
+    assert _scrub_single_token("...") == ("...", False)
+    assert _scrub_single_token('"(,)') == ('"(,)', False)
+
+
+def test_scrub_single_token_redacts_secret_tokens_and_preserves_plain_text():
+    from continuum.recovery.contract import _scrub_inline_secrets, _scrub_single_token
+
+    assert _scrub_single_token('"eyJhbGciOiJIUzI1NiJ9"') == ('"[redacted]"', False)
+    assert _scrub_single_token('"AKIA' + 'IOSFODNN7EXAMPLE",') == ('"[redacted]",', False)
+    assert _scrub_single_token("plain_value") == ("plain_value", False)
+    assert _scrub_inline_secrets("api_key=sk_live_" + "abcdefghij and status=ok") == (
+        "api_key=[redacted] and status=ok"
+    )
+    assert _scrub_inline_secrets("Bearer eyJhbGciOiJIUzI1NiJ9 and status=ok") == (
+        "Bearer [redacted] and status=ok"
+    )
