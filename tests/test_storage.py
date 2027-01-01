@@ -5,6 +5,7 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -853,9 +854,19 @@ def test_postgres_url_is_routed_to_postgres_backend(monkeypatch: pytest.MonkeyPa
         open_storage("postgresql://localhost/continuum")
 
 
+@pytest.mark.parametrize("scheme", ["postgres", "postgresql"])
+def test_postgres_dispatch_preserves_url_and_offload_options(scheme: str, tmp_path: Path) -> None:
+    url = f"{scheme}://localhost/CaseSensitiveDb?application_name=TestRun"
+    with patch("continuum.storage.postgres.PostgresStorage", autospec=True) as backend:
+        store = open_storage(url, storage_dir=tmp_path, payload_offload_bytes=4096)
+
+    backend.assert_called_once_with(url, storage_dir=tmp_path, payload_offload_bytes=4096)
+    assert store is backend.return_value
+
+
 def test_an_unknown_scheme_is_rejected() -> None:
-    with pytest.raises(ValueError, match="unsupported storage URL scheme"):
-        open_storage("mysql://localhost/continuum")
+    with pytest.raises(ValueError, match="unsupported storage URL scheme: 'mysql'"):
+        open_storage("MySQL://localhost/continuum")
 
 
 # --- parent directory creation (issue #358) ---------------------------------- #
