@@ -4269,3 +4269,204 @@ def test_resolve_upstream_path_empty_upstream_path_uses_request_path() -> None:
 def test_resolve_upstream_path_static_upstream_path_overrides_request_path() -> None:
     route = _make_route(upstream_url="https://upstream.internal/v2/fixed")
     assert _resolve_upstream_path(route, "/v1/items?page=2", {}) == "/v2/fixed?page=2"
+
+
+# --- config validation and routing refusal branches (#2749) --------------- #
+
+
+def test_derived_key_template_without_path_placeholders(tmp_path: Path) -> None:
+    """A path template with no fields falls back to a single {_path} field."""
+    from continuum.gateway import _derive_key_template
+
+    assert _derive_key_template("send_invoice", "/v1/invoices") == "send_invoice:{_path}"
+    p = _one_upstream(tmp_path, path_template="/v1/invoices")
+    p.write_text(
+        json.dumps(
+            {
+                "upstreams": [
+                    {
+                        "host": "api.example.com",
+                        "methods": ["POST"],
+                        "path_template": "/v1/invoices",
+                        "action_type": "send_invoice",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    routes = load_gateway_config(p)
+    assert routes[0].key_template == "send_invoice:{_path}"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("ftp://api.example.com/v1", "uses scheme 'ftp'"),
+        ("https:///v1", "must include a host"),
+    ],
+)
+def test_upstream_url_without_a_host_rejects_invalid_scheme_or_missing_host(
+    tmp_path: Path, url: str, expected: str
+) -> None:
+    p = tmp_path / "gateway.json"
+    p.write_text(
+        json.dumps(
+            {
+                "upstreams": [
+                    {
+                        "upstream_url": url,
+                        "action_type": "send_invoice",
+                        "key_template": "invoice:{id}",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(GatewayConfigError, match=expected):
+        load_gateway_config(p)
+
+
+def test_host_with_upstream_url_derives_prefix_and_scheme(tmp_path: Path) -> None:
+    """With both host and upstream_url, the URL's path and scheme are used."""
+    p = _one_upstream(
+        tmp_path,
+        upstream_url="https://api.example.com/v2/base",
+        prefix=None,
+    )
+    p.write_text(
+        json.dumps(
+            {
+                "upstreams": [
+                    {
+                        "host": "api.example.com",
+                        "upstream_url": "https://api.example.com/v2/base",
+                        "action_type": "send_invoice",
+                        "key_template": "invoice:{id}",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    routes = load_gateway_config(p)
+    assert routes[0].scheme == "https"
+    assert routes[0].prefix == "/v2/base"
+
+
+def test_missing_key_template_and_path_template_is_refused(tmp_path: Path) -> None:
+    p = _one_upstream(tmp_path)
+    p.write_text(
+        json.dumps({"upstreams": [{"host": "api.example.com", "action_type": "send_invoice"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(GatewayConfigError, match="missing required field 'key_template'"):
+        load_gateway_config(p)
+
+
+@pytest.mark.parametrize("bad", ["POST", [""], [None], 7])
+def test_invalid_allowed_methods_is_refused(tmp_path: Path, bad: object) -> None:
+    with pytest.raises(GatewayConfigError, match="allowed_methods"):
+        load_gateway_config(_one_upstream(tmp_path, allowed_methods=bad))
+
+
+def test_audit_config_missing_or_invalid_json_returns_false(tmp_path: Path) -> None:
+    from continuum.gateway import load_gateway_audit_config
+
+    assert load_gateway_audit_config(tmp_path / "absent.json") is False
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert load_gateway_audit_config(broken) is False
+
+
+def test_extract_path_params_returns_none_when_path_does_not_match() -> None:
+    from continuum.gateway import _extract_path_params
+
+    assert _extract_path_params("/v1/invoices/{id}", "/v1/other/1") is None
+    assert _extract_path_params("/v1/invoices/{id}", "/v1/invoices/42") == {"id": "42"}
+
+
+def test_allowed_methods_refusal_names_the_bad_method() -> None:
+    route = Route(
+        host="api.example.com",
+        methods=("POST",),
+        prefix="/v1/invoices",
+        action_type="send_invoice",
+        key_template="invoice:{id}",
+        allowed_methods=("PUT",),
+    )
+    decision = match_route(
+        [route],
+        host="api.example.com",
+        method="POST",
+        path="/v1/invoices",
+        body={"id": "I-1"},
+        actions_by_key={},
+        run_id="run_1",
+    )
+    assert decision.allow is False
+    assert "method 'POST' is not permitted" in decision.reason
+    assert "allowed_methods: ['PUT']" in decision.reason
+
+
+def test_bound_tenant_fills_the_tenant_id_placeholder_on_a_bodyless_get() -> None:
+    route = Route(
+        host="vector.internal",
+        methods=("GET",),
+        prefix="/v1/memories",
+        action_type="memory_write",
+        key_template="memory:{store_id}:{tenant_id}:{namespace}:{record_key}",
+        path_template="/v1/memories/{store_id}/{namespace}/{record_key}",
+    )
+    decision = match_route(
+        [route],
+        host="vector.internal",
+        method="GET",
+        path="/v1/memories/vstore/kb/rec1",
+        body={},
+        actions_by_key={},
+        run_id="run_1",
+        bound_tenant="acme",
+    )
+    assert "tenant mismatch" not in decision.reason
+    assert "gateway configuration error" not in decision.reason
+    assert "memory:vstore:acme:kb:rec1" in decision.reason
+
+
+def test_upstream_server_error_appends_an_audit_event(db: str, tmp_path: Path) -> None:
+    """A 5xx upstream leaves the claim uncertain and still audits a mutating call."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{upstream.server_address[1]}"
+    routes = load_gateway_config(_registry(tmp_path, origin))
+    server = GatewayServer(lambda: SQLiteStorage(db), "run_1", routes, port=0, audit_events=True)
+    gw_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    gw_thread.start()
+    try:
+        claim(db, "invoice:I-500")
+        status, _ = _post_to_gateway(
+            f"127.0.0.1:{server.port}", "/v1/invoices", {"id": "I-500"}, host=routes[0].host
+        )
+        assert status == 500
+        with SQLiteStorage(db) as store:
+            events = [e for e in store.read_events("run_1") if e.type is EventType.TOOL_COMPLETED]
+        assert len(events) == 1
+        assert events[0].payload["status"] == 500
+    finally:
+        server.shutdown()
+        upstream.shutdown()
