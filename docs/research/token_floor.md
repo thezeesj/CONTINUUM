@@ -1,10 +1,10 @@
 # Reduce Per Session Token Floor
 
-Every session pays for the system prompt plus the schemas of all fourteen MCP tools, regardless of how little work is done. For a short resume check this dominates cost.
+Every session pays for the system prompt plus the schemas of all 20 MCP tools, regardless of how little work is done. For a short resume check this dominates cost.
 
 ## Current cost
 
-The MCP server exposes fourteen tools via `tools/list`. Each schema is sent as part of the model context. The system prompt in `CLAUDE.md` plus fourteen schemas is the floor before any user message.
+The MCP server exposes 20 tools via `tools/list`. Each schema is sent as part of the model context. The system prompt in `CLAUDE.md` plus 20 schemas is the floor before any user message.
 
 ## Proposal
 

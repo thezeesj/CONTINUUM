@@ -132,13 +132,25 @@ TOOL_COUNT_DOCS = [
 ]
 
 #: A tool-count claim: "12 tools", "eleven tools", "12 stdio tools",
-#: "twelve MCP tools", "the twelve-tool server". The number may be digits or
-#: a word up to thirteen, and up to one adjective may sit before "tools".
+#: "twelve MCP tools", "the twenty-tool server". The number may be digits or
+#: a word (eleven through twenty), and up to one adjective may sit before "tools".
 _TOOL_COUNT_CLAIM = re.compile(
-    r"\b(\d+|eleven|twelve|thirteen)[-\s]+(?:(?:stdio\s+|MCP\s+)?tools\b|tool\s+server\b)",
+    r"\b(\d+|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
+    r"[-\s]+(?:(?:stdio\s+|MCP\s+)?tools\b|tool\s+server\b)",
     re.IGNORECASE,
 )
-_WORD_TO_NUM = {"eleven": 11, "twelve": 12, "thirteen": 13}
+_WORD_TO_NUM = {
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+}
 
 #: The mutating half of the same claim: "9 mutating", "8 mutating".
 _MUTATING_CLAIM = re.compile(r"\b(\d+)\s+mutating\b", re.IGNORECASE)
