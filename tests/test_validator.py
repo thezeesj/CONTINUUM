@@ -1111,3 +1111,86 @@ def test_check_admissibility_refuses_future_checkpoint_seq() -> None:
     assert refusal.admissible is False
     assert refusal.blocking == (newer_action,)
     assert "checkpoint_seq 3 after checkpoint version 2" in refusal.reason
+
+
+# --- caused_by staleness skip and component fallback branches (#2747) ------- #
+
+
+def _caused_by_entry(component, component_id, status, detail="") -> object:
+    from continuum.models import ComponentValidationEntry
+
+    return ComponentValidationEntry(
+        component=component, component_id=component_id, status=status, detail=detail
+    )
+
+
+def test_caused_by_skips_a_downstream_entry_that_is_already_non_valid() -> None:
+    """A non-VALID entry already recorded for the downstream component is not duplicated.
+
+    REQUIRES_REVIEW is not in the taint-seeding statuses, so ``evt-b`` stays in
+    downstream_events; the caused_by pass sees the existing entry and skips it.
+    """
+    from continuum.state.validator import StateValidator
+
+    entries = [
+        _caused_by_entry(Component.EVIDENCE, "ev-a", StateStatus.STALE, "source moved"),
+        _caused_by_entry(Component.EVIDENCE, "ev-b", StateStatus.REQUIRES_REVIEW, "needs review"),
+    ]
+    StateValidator()._propagate_caused_by(_caused_by_state(), _caused_by_events(), entries)
+    downstream = [e for e in entries if e.component_id == "ev-b"]
+    assert len(downstream) == 1
+    assert downstream[0].status is StateStatus.REQUIRES_REVIEW
+    assert "via caused_by" not in downstream[0].detail
+
+
+def test_caused_by_skips_a_downstream_object_with_a_non_valid_status() -> None:
+    """A downstream object whose own status is not VALID gets no caused_by entry."""
+    from continuum.models import PlanStep, PlanStepStatus
+    from continuum.state.validator import StateValidator
+
+    base = _caused_by_state()
+    with_plan = base.model_copy(
+        update={
+            "plan": [
+                PlanStep(
+                    step_id="step-b",
+                    description="downstream step",
+                    status=PlanStepStatus.BLOCKED,
+                    provenance=Provenance(source_event_id="evt-b"),
+                )
+            ]
+        }
+    )
+    entries = [_caused_by_entry(Component.EVIDENCE, "ev-a", StateStatus.STALE, "source moved")]
+    StateValidator()._propagate_caused_by(with_plan, _caused_by_events(), entries)
+    assert not [e for e in entries if "via caused_by" in e.detail]
+    assert not [e for e in entries if e.component_id == "step-b"]
+
+
+def test_caused_by_falls_back_to_decision_for_an_unknown_component(monkeypatch) -> None:
+    """A component name with no matching enum value maps to Component.DECISION."""
+    from continuum.state import validator as validator_mod
+    from continuum.state.validator import StateValidator
+
+    class _ComponentWithUnknown:
+        ACTION = Component.ACTION
+        EVIDENCE = Component.EVIDENCE
+        DECISION = Component.DECISION
+
+        def __new__(cls, value):
+            if value == "evidence":
+                raise ValueError(value)
+            return Component(value)
+
+    monkeypatch.setattr(validator_mod, "Component", _ComponentWithUnknown)
+    entries = [_caused_by_entry(Component.EVIDENCE, "ev-a", StateStatus.STALE, "source moved")]
+    StateValidator()._propagate_caused_by(_caused_by_state(), _caused_by_events(), entries)
+    fallback = [
+        e
+        for e in entries
+        if e.component is Component.DECISION
+        and e.component_id == "ev-b"
+        and "via caused_by from evt-a" in e.detail
+    ]
+    assert len(fallback) == 1
+    assert fallback[0].status is StateStatus.STALE
