@@ -51,7 +51,7 @@ continuum --json <command>                    # machine-readable output
 | `mcp doctor` | Diagnose why a host cannot connect to the MCP server. Read-only. |
 | `agents` | Render the instruction files each coding IDE reads, from one hashed source. Refuses to overwrite a file it did not write. |
 | `doctor` | Report, per IDE, whether CONTINUUM is wired up, current and authorized. Read-only. |
-| `verify <run_id>` | Re-audit the event chain for tampering. |
+| `verify <run_id>` | Re-audit the event chain for tampering, with optional derived action index, deep blob, and recovery ledger auditing (`--index`, `--repair-index`, `--deep`, `--ledger-dir`). Read-only except `--repair-index`. |
 | `reconcile <run_id>` | Settle uncertain actions with registered probes. Mutates storage. |
 | `actions <run_id>` | List recorded side effects and flag uncertain outcomes. |
 | `evidence-chain <run_id> [--action-key <k>] [--correlation-id <id>] [--unmatched-only]` | Show action-to-tool evidence chains, correlated by identifier across compaction. Read-only. |
@@ -204,6 +204,42 @@ types and the contradiction check are walked through in
 `--strict` escalates any action a probe could not settle to `REQUIRES_REVIEW`
 rather than leaving it pending, and a contradiction between the ledger and the
 filesystem makes the command exit 20 with the finding named.
+
+## verify
+
+`continuum verify <run_id>` re-audits the event chain for tampering. It is
+read-only: it never rewrites the event chain or the recovery ledger, and the
+only flag with a write effect is `--repair-index`, which rebuilds the *derived*
+action index from a verified log (a projection repair, never a rewrite of the
+source of truth).
+
+| Flag | Behavior |
+| --- | --- |
+| `--index` | Also compare the derived action index against the event log (issue #216) and report drift. |
+| `--repair-index` | Rebuild drifted action-index rows from the log; requires `--index`. Refused when the event chain failed verification, so tampered events cannot be laundered into the index. |
+| `--deep` | Verify all referenced external blobs exist on disk with matching checksums (issue #1419); adds `"deep": true` to the JSON output. |
+| `--ledger-dir` | Recovery ledger directory to audit alongside the event chain. Falls back to `CONTINUUM_LEDGER_DIR` when unset. |
+
+### `recovery_ledger` output
+
+With `--json`, the response includes a `recovery_ledger` block with `found`,
+`status`, `entries`, `chain_ok`, `trusted_through_index`, `contracts_checked`,
+`invalid_contracts`, `comparable`, `drift`, and `details`. The block is also
+summarised in human-readable output.
+
+| `status` | Meaning |
+| --- | --- |
+| `not_found` | No configured or discovered recovery ledger contains entries for the run. |
+| `ok` | Ledger chain verified, every sealed decision contract verified, and the live state is comparable and not behind the contract checkpoint watermark. |
+| `not_comparable` | Ledger chain and contracts verified, but no sealed decision entries exist to compare against the live state (informational, not a failure). |
+| `failed` | Chain broken, an invalid contract found, drift detected (live state behind a decision's checkpoint or no live checkpoint to compare), the ledger is unreadable or malformed, or the explicit `--ledger-dir` is missing or not a directory. Details are listed in `details` / `invalid_contracts`. |
+
+`verify` exits non-zero (`CORRUPTED`) when the event chain fails verification,
+the log cannot be projected, the deep blob check fails, or
+`recovery_ledger.status` is `failed`. A
+`not_comparable` ledger does not fail the command, so
+`continuum verify "$RUN" && ./resume.sh` short-circuits only on an unusable or
+corrupted run.
 
 ## hooks
 
