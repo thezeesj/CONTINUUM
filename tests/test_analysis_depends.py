@@ -196,3 +196,80 @@ def test_candidate_imports_resolves_common_aliases(tmp_path: Path) -> None:
     graph = DependencyGraph(tmp_path)
     assert "pyyaml" in graph._candidate_imports("yaml")
     assert "pillow" in graph._candidate_imports("pil")
+
+
+def test_installed_packages_distributions_falls_back_when_metadata_import_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing importlib.metadata import degrades to an empty mapping."""
+    import sys
+
+    from continuum.analysis import depends as depends_mod
+
+    monkeypatch.setitem(sys.modules, "importlib.metadata", None)
+    depends_mod._installed_packages_distributions.cache_clear()
+    depends_mod._installed_dist_to_imports.cache_clear()
+    depends_mod._installed_import_to_dists.cache_clear()
+    try:
+        assert depends_mod._installed_packages_distributions() == {}
+    finally:
+        depends_mod._installed_packages_distributions.cache_clear()
+        depends_mod._installed_dist_to_imports.cache_clear()
+        depends_mod._installed_import_to_dists.cache_clear()
+
+
+def test_candidate_imports_normalizes_google_cloud_and_google_distributions(
+    tmp_path: Path,
+) -> None:
+    """Google Cloud distribution names map to google.cloud.* import roots."""
+    graph = DependencyGraph(tmp_path)
+    cases = {
+        "google-cloud-storage": {"google.cloud.storage"},
+        "google-cloud-bigquery": {"google.cloud.bigquery"},
+        "google-cloud-spanner": {"google.cloud.spanner"},
+        "google-auth": {"google.auth"},
+        "google-api-core": {"google.api"},
+    }
+    for dist, expected in cases.items():
+        names = graph._candidate_imports(dist)
+        for name in expected:
+            assert name in names, (dist, name)
+    assert "google.cloud.requests" not in graph._candidate_imports("requests")
+
+
+def test_candidate_imports_uses_reverse_common_import_aliases(tmp_path: Path) -> None:
+    """Import names listed in _COMMON_DIST_TO_IMPORTS resolve back to their distributions."""
+    graph = DependencyGraph(tmp_path)
+    assert "pyyaml" in graph._candidate_imports("yaml")
+    assert "opencv-python" in graph._candidate_imports("cv2")
+    assert "beautifulsoup4" in graph._candidate_imports("bs4")
+
+
+def test_installed_maps_skip_google_namespace_without_canonical_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bare `google` namespace is skipped in both installed-name maps."""
+    from continuum.analysis import depends as depends_mod
+
+    monkeypatch.setattr(
+        depends_mod,
+        "_installed_packages_distributions",
+        lambda: {"google": ["google-cloud-core"], "yaml": ["PyYAML"]},
+    )
+    depends_mod._installed_dist_to_imports.cache_clear()
+    depends_mod._installed_import_to_dists.cache_clear()
+    try:
+        assert depends_mod._installed_dist_to_imports() == {"pyyaml": {"yaml"}}
+        assert depends_mod._installed_import_to_dists() == {"yaml": {"pyyaml"}}
+    finally:
+        depends_mod._installed_dist_to_imports.cache_clear()
+        depends_mod._installed_import_to_dists.cache_clear()
+
+
+def test_candidate_imports_ignores_empty_google_service_names(tmp_path: Path) -> None:
+    """Trailing-separator google names do not produce fake google.cloud.* imports."""
+    graph = DependencyGraph(tmp_path)
+    for dist in ("google-cloud-", "google-"):
+        names = graph._candidate_imports(dist)
+        assert not any(name.startswith("google.cloud.") for name in names), dist
+        assert not any(name.startswith("google.") for name in names), dist
