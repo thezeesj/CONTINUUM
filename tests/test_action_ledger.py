@@ -2139,3 +2139,116 @@ def test_claim_refuses_disagreeing_or_malformed_origin_digest(ledger: ActionLedg
         )
     with pytest.raises(LedgerError, match="64 lowercase hex"):
         ledger.claim("github.create_issue", ISSUE, origin_digest="not-hex")
+
+
+# --- safety fallback branches (#2748) ------------------------------------- #
+
+
+def test_folded_cache_tail_read_failure_rebuilds_the_fold(
+    store: SQLiteStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed tail read falls back to a full fold instead of trusting stale cache."""
+    ledger = ActionLedger(store, "run_1")
+    outcome = ledger.claim("email.send", {"to": "a@example.com"})
+    ledger.complete(outcome.key, external_id="m-1")
+    assert ledger._folded_cache is not None
+    second = ActionLedger(store, "run_1").claim("email.send", {"to": "b@example.com"})
+    assert second.key != outcome.key
+
+    real_read = store.read_events
+
+    def broken_tail(run_id: str, *, after_sequence: int | None = None, **kwargs: Any) -> Any:
+        if after_sequence is not None:
+            raise RuntimeError("tail read failed")
+        return real_read(run_id, **kwargs)
+
+    monkeypatch.setattr(store, "read_events", broken_tail)
+    folded = ledger._replay()
+    assert folded[outcome.key].status is ActionStatus.COMPLETED
+    assert folded[outcome.key].external_id == "m-1"
+    assert folded[second.key].status is ActionStatus.STARTED
+
+
+def test_resolve_claim_reuses_a_foreign_completed_action(store: SQLiteStorage) -> None:
+    """An unscoped claim reuses another run's settled action under the same key."""
+    store.create_run(Run(run_id="run_2", goal="g2"))
+    store.append_event("run_2", EventType.RUN_STARTED, {"goal": "g2"})
+    owner = ActionLedger(store, "run_1")
+    outcome = owner.claim("email.send", {"to": "bob@example.com"}, scoped_to_run=False)
+    owner.complete(outcome.key, external_id="msg-1")
+
+    other = ActionLedger(store, "run_2")
+    resolved = other.resolve_claim("email.send", {"to": "bob@example.com"}, scoped_to_run=False)
+    assert str(resolved.key) == outcome.key
+    assert resolved.existing is None
+    assert resolved.foreign is not None
+    assert resolved.foreign.status is ActionStatus.COMPLETED
+    assert resolved.foreign.external_id == "msg-1"
+    prior = other.resolve_prior("email.send", {"to": "bob@example.com"}, scoped_to_run=False)
+    assert prior is not None
+    assert str(prior[0]) == outcome.key
+    assert prior[1].external_id == "msg-1"
+
+
+def test_identity_match_returns_none_when_two_completed_actions_match(
+    ledger: ActionLedger,
+) -> None:
+    """Two completed actions with the same identity are ambiguous, not a match."""
+    first = ledger.claim("email.send", {"to": "bob@example.com"})
+    ledger.complete(first.key, external_id="m-1")
+    second = ledger.claim("email.send", {"to": "bob@example.com"}, key="email.send:second")
+    ledger.complete(second.key, external_id="m-2")
+    assert ledger._identity_match("email.send", {"to": "bob@example.com"}, ()) is None
+
+
+def test_claim_reloads_authority_history_when_first_read_returns_none(
+    store: SQLiteStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient None from read_all_events is retried before checking spent authority."""
+    from continuum.actions import ledger as ledger_mod
+
+    real_read = store.read_all_events
+    real_scan = ledger_mod.scan_grants
+    calls = {"count": 0}
+
+    def flaky_read(run_id: str) -> Any:
+        calls["count"] += 1
+        return None if calls["count"] == 1 else real_read(run_id)
+
+    def scan_tolerant(events: Any) -> Any:
+        return ({}, {}) if events is None else real_scan(events)
+
+    monkeypatch.setattr(store, "read_all_events", flaky_read)
+    monkeypatch.setattr(ledger_mod, "scan_grants", scan_tolerant)
+    ledger = ActionLedger(store, "run_1")
+    outcome = ledger.claim(
+        "email.send",
+        {"to": "a@example.com"},
+        grant={"id": "tok_1", "scope": "send"},
+    )
+    assert outcome.fresh is True
+    assert calls["count"] == 2
+
+
+def test_claim_exhausts_concurrency_retries_without_a_winner(
+    ledger: ActionLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lost claim races with no recoverable winner exhaust the retry loop."""
+    from continuum.actions import ledger as ledger_mod
+
+    real_range = range
+
+    def extra_attempt(n: int) -> Any:
+        # Distinct attempt labels never equal max_attempts - 1, so the loop
+        # exhausts into the concurrency-exhaustion guard instead of re-raising
+        # the last conflict inline.
+        return real_range(100, 100 + n) if n == 5 else real_range(n)
+
+    def always_race(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConcurrentWriteError("stale head")
+
+    monkeypatch.setattr(ledger_mod, "range", extra_attempt, raising=False)
+    monkeypatch.setattr(ledger, "_record", always_race)
+    monkeypatch.setattr(ledger, "_handle_claim_conflict", lambda *_a, **_kw: None)
+    with pytest.raises(ConcurrentWriteError, match="lost concurrency race 5 times"):
+        ledger.claim("email.send", {"to": "race@example.com"})
