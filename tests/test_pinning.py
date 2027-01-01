@@ -16,6 +16,7 @@ from continuum.actions import ActionLedger
 from continuum.events import EventType
 from continuum.models import Run
 from continuum.pinning import (
+    ALLOWED_PINNING_KEYS,
     latest_pinning,
     normalize_pinning,
     pinning_drift,
@@ -263,3 +264,21 @@ def test_normalize_pinning_rejects_a_non_mapping() -> None:
 def test_normalize_pinning_drops_an_empty_string_value() -> None:
     assert normalize_pinning({"prompt_sha256": ""}) == {}
     assert normalize_pinning({"prompt_sha256": "abc", "model_id": ""}) == {"prompt_sha256": "abc"}
+
+
+@pytest.mark.parametrize(
+    "bad", [7, 3.5, True, ["prompt_sha256"], ("prompt_sha256",), "prompt_sha256"]
+)
+def test_normalize_pinning_rejects_every_non_mapping_shape(bad: object) -> None:
+    """Non-mapping values fail closed; None is accepted separately as empty."""
+    with pytest.raises(ValueError, match="pinning must be an object of key -> short string"):
+        normalize_pinning(bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("blank", ["", None])
+@pytest.mark.parametrize("key", ALLOWED_PINNING_KEYS)
+def test_normalize_pinning_drops_blank_values_for_any_allowed_key(key: str, blank: object) -> None:
+    """Blank values are ignored for every allowed pinning key."""
+    assert normalize_pinning({key: blank}) == {}
+    other = "model_id" if key != "model_id" else "prompt_sha256"
+    assert normalize_pinning({key: "abc", other: blank}) == {key: "abc"}
