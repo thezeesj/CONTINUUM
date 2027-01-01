@@ -391,3 +391,30 @@ def test_approve_fork_gives_up_on_a_lesson_it_cannot_shrink(
             assert payload["falsified"] == ""
             encoded = json.dumps(payload, sort_keys=True).encode()
             assert len(encoded) > 2048  # the loop broke, not trimmed
+
+
+def test_approve_fork_tolerates_failed_attempt_lesson_append(
+    db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A best-effort lesson-copy failure must not abort the fork (lines 273-274)."""
+    from continuum.recovery import fork
+
+    real_append = SQLiteStorage.append_event
+    attempted: list[str] = []
+
+    def fail_lesson_append(self, run_id, event_type, payload=None, **kwargs):
+        if event_type == EventType.ATTEMPT_LESSON:
+            attempted.append(run_id)
+            raise RuntimeError("simulated lesson append failure")
+        return real_append(self, run_id, event_type, payload, **kwargs)
+
+    monkeypatch.setattr(SQLiteStorage, "append_event", fail_lesson_append)
+
+    with SQLiteStorage(db) as store:
+        child = fork.approve_fork(store, "run_1", reason="fork despite lesson failure")
+        assert child.run_id and child.run_id != "run_1"
+        assert store.get_run(child.run_id).run_id == child.run_id
+        assert store.get_run("run_1").run_id == "run_1"
+        assert _lessons(store, "run_1") == []
+        assert _lessons(store, child.run_id) == []
+    assert attempted == ["run_1"]
